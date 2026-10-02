@@ -1412,4 +1412,45 @@ base-url = "ftp://example.com"
         let client = include_str!("../../../conf/rbcs-client.toml");
         ClientConfig::from_toml_str(client).expect("conf/rbcs-client.toml must be valid");
     }
+
+    #[test]
+    fn shipped_benchmark_configs_are_valid() {
+        for (name, contents) in [
+            (
+                "rbcs-in-memory.yml",
+                include_str!("../../../../benchmark/rbcs-in-memory.yml"),
+            ),
+            (
+                "rbcs-filesystem.yml",
+                include_str!("../../../../benchmark/rbcs-filesystem.yml"),
+            ),
+            (
+                "rbcs-memcache.yml",
+                include_str!("../../../../benchmark/rbcs-memcache.yml"),
+            ),
+        ] {
+            let block = extract_configmap_toml(contents)
+                .unwrap_or_else(|| panic!("no rbcs-server.toml block in {name}"));
+            ServerConfig::from_toml_str(&block).unwrap_or_else(|error| panic!("{name}: {error}"));
+        }
+    }
+
+    /// Extracts the indented `rbcs-server.toml` block from a Kubernetes
+    /// ConfigMap manifest.
+    fn extract_configmap_toml(yaml: &str) -> Option<String> {
+        const MARKER: &str = "rbcs-server.toml: |";
+        let start = yaml.find(MARKER)? + MARKER.len();
+        let mut lines = Vec::new();
+        for line in yaml[start..].lines() {
+            if line.trim_start().starts_with("---") {
+                break;
+            }
+            if line.trim().is_empty() {
+                lines.push(String::new());
+            } else {
+                lines.push(line.strip_prefix("    ").unwrap_or(line).to_string());
+            }
+        }
+        Some(lines.join("\n"))
+    }
 }

@@ -17,8 +17,8 @@ LABEL org.opencontainers.image.revision="${REVISION}"
 LABEL org.opencontainers.image.source=https://gitea.woggioni.net/woggioni/rbcs
 
 RUN adduser -D -u 1000 rbcs \
-    && mkdir -p /etc/rbcs /var/lib/rbcs \
-    && chown rbcs:rbcs /var/lib/rbcs
+    && mkdir -p /etc/rbcs /var/cache/rbcs /var/lib/rbcs \
+    && chown rbcs:rbcs /var/cache/rbcs /var/lib/rbcs
 COPY --from=builder /build/target/release/rbcs /usr/bin/rbcs
 COPY conf/rbcs-server.toml /etc/rbcs/rbcs-server.toml
 
