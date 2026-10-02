@@ -1,0 +1,26 @@
+[package]
+name = "rbcs-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "RBCS client library"
+
+[dependencies]
+rbcs-api = { path = "../rbcs-api" }
+rbcs-common = { path = "../rbcs-common" }
+
+base64.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+rand.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "deflate", "stream", "http2"] }
+rustls.workspace = true
+rustls-pemfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+webpki-roots = "0.26"

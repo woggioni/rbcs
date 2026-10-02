@@ -1,0 +1,39 @@
+[package]
+name = "rbcs-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "RBCS command line interface"
+
+[[bin]]
+name = "rbcs"
+path = "src/main.rs"
+
+[features]
+default = ["redis", "memcache", "otel"]
+redis = ["rbcs-server/redis"]
+memcache = ["rbcs-server/memcache"]
+otel = ["dep:rbcs-server-otel"]
+
+[dependencies]
+rbcs-api = { path = "../rbcs-api" }
+rbcs-common = { path = "../rbcs-common" }
+rbcs-server = { path = "../rbcs-server" }
+rbcs-server-otel = { path = "../rbcs-server-otel", optional = true }
+rbcs-client = { path = "../rbcs-client" }
+
+anyhow.workspace = true
+bytes.workspace = true
+clap.workspace = true
+futures-util.workspace = true
+humantime.workspace = true
+md-5.workspace = true
+mime_guess = "2.0"
+rand.workspace = true
+rpassword.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true

@@ -1,0 +1,42 @@
+# RBCS client configuration example.
+#
+# Each profile describes one server connection; select it with
+# `rbcs client -p PROFILE ...`.
+
+[profiles.local]
+base-url = "http://localhost:8080/"
+max-connections = 50
+connection-timeout = "10s"
+enable-compression = true
+
+[profiles.local.connection]
+idle-timeout = "30s"
+read-idle-timeout = "60s"
+write-idle-timeout = "60s"
+# Allow sending a new request before the previous response arrived.
+request-pipelining = false
+
+# Retry policy for throttled (429), failed (5xx) and transport errors.
+[profiles.local.retry-policy]
+max-attempts = 5
+initial-delay = "1s"
+exp = 2.0
+
+# HTTP basic authentication.
+# [profiles.local.authentication]
+# type = "basic"
+# user = "build-cache-user"
+# password = "some-complicated-password"
+
+# TLS client certificate authentication (PEM files).
+# [profiles.secure]
+# base-url = "https://rbcs.example.com/"
+# [profiles.secure.authentication]
+# type = "tls-client"
+# cert-file = "/etc/rbcs/client.pem"
+# key-file = "/etc/rbcs/client.key"
+
+# Custom trust store for verifying the server certificate.
+# [profiles.secure.tls-trust-store]
+# file = "/etc/rbcs/ca.pem"
+# verify-server-certificate = true
