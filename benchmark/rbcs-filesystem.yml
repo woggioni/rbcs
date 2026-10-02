@@ -3,22 +3,24 @@ kind: ConfigMap
 metadata:
   name: rbcs-server
 data:
-  rbcs-server.xml: |
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <rbcs:server xmlns:xs="http://www.w3.org/2001/XMLSchema-instance"
-                     xmlns:rbcs="urn:net.woggioni.rbcs.server"
-                     xmlns:rbcs-memcache="urn:net.woggioni.rbcs.server.memcache"
-                     xs:schemaLocation="urn:net.woggioni.rbcs.server.memcache jpms://net.woggioni.rbcs.server.memcache/net/woggioni/rbcs/server/memcache/schema/rbcs-memcache.xsd urn:net.woggioni.rbcs.server jpms://net.woggioni.rbcs.server/net/woggioni/rbcs/server/schema/rbcs-server.xsd"
-        >
-            <bind host="0.0.0.0" port="8080" incoming-connections-backlog-size="128"/>
-            <connection
-                    max-request-size="0xd000000"
-                    idle-timeout="PT15S"
-                    read-idle-timeout="PT30S"
-                    write-idle-timeout="PT30S"/>
-            <event-executor use-virtual-threads="true"/>
-            <cache xs:type="rbcs:fileSystemCacheType" max-age="P7D" enable-compression="false" path="/home/luser/cache" digest="SHA-224"/>
-        </rbcs:server>
+  rbcs-server.toml: |
+    [bind]
+    host = "0.0.0.0"
+    port = 8080
+    backlog = 128
+
+    [connection]
+    max-request-size = "208MiB"
+    idle-timeout = "15s"
+    read-idle-timeout = "30s"
+    write-idle-timeout = "30s"
+
+    [cache]
+    type = "filesystem"
+    path = "/var/lib/rbcs/cache"
+    max-age = "7d"
+    enable-compression = false
+    digest = "SHA-224"
 
 ---
 apiVersion: v1
@@ -52,18 +54,17 @@ spec:
     spec:
       containers:
         - name: rbcs
-          image: gitea.woggioni.net/woggioni/rbcs:memcache
+          image: gitea.woggioni.net/woggioni/rbcs:latest
           imagePullPolicy: Always
-          command: ["java", "-Dlogback.configurationFile=logback.xml", "-XX:MaxRAMPercentage=75","-jar", "/home/luser/rbcs.jar"]
-          args: ['server', '-c', 'rbcs-server.xml']
+          command: ["/usr/bin/rbcs", "server", "-c", "/etc/rbcs/rbcs-server.toml"]
           ports:
           - containerPort: 8080
           volumeMounts:
           - name: config-volume
-            mountPath: /home/luser/rbcs-server.xml
-            subPath: rbcs-server.xml
+            mountPath: /etc/rbcs/rbcs-server.toml
+            subPath: rbcs-server.toml
           - name: cache-volume
-            mountPath: /home/luser/cache
+            mountPath: /var/lib/rbcs/cache
           resources:
             requests:
               memory: "0.25Gi"
@@ -91,4 +92,3 @@ spec:
     protocol: TCP
   selector:
     app: rbcs
-

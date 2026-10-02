@@ -2,175 +2,125 @@
 
 ## Project Overview
 
-RBCS (Remote Build Cache Server) is a Kotlin/Java multi-module Gradle project built on Netty.
-It serves as a remote build cache for Gradle and Maven. Java is used for the public API layer
-(with Lombok); Kotlin is used for all implementation modules. All modules use JPMS
-(`module-info.java`). The project is built on Netty with Java 25.
+RBCS (Remote Build Cache Server) is a remote build cache for Gradle and Maven,
+implemented as a Rust workspace under `rust/`. It speaks the same HTTP
+protocol as the original Java implementation, which was retired and is
+available in the git history.
 
-**Modules:** `rbcs-api`, `rbcs-common`, `rbcs-server`, `rbcs-server-memcache`, `rbcs-server-s3`, `rbcs-client`,
-`rbcs-cli`, `rbcs-servlet`, `docker`
+The workspace produces a single binary, `rbcs`, with three subcommands:
+`server` (the cache server), `password` (Argon2id hash generation) and
+`client` (`get`, `put`, `health`, `benchmark`). The stack is tokio + hyper 1.x
+for HTTP, rustls for TLS, clap for the CLI and tracing for logging.
+
+**Crates** (all under `rust/crates/`):
+
+| Crate | Contents |
+|---|---|
+| `rbcs-api` | `CacheBackend` trait, streaming byte types, versioned value envelope, roles |
+| `rbcs-common` | TOML configuration + validation, CIDR/digest/password/key-mapping helpers, logging |
+| `rbcs-server` | HTTP server, authentication/RBAC, throttling, in-memory and filesystem caches |
+| `rbcs-server-redis` | Redis backend, optional (feature `redis`) |
+| `rbcs-server-memcache` | Memcached binary protocol backend, optional (feature `memcache`) |
+| `rbcs-server-otel` | OTLP span export via `tracing-opentelemetry`, optional (feature `otel`) |
+| `rbcs-client` | asynchronous client library with retry/backoff |
+| `rbcs-cli` | the `rbcs` binary |
 
 ## Build Commands
 
 ```bash
-./gradlew build                          # Full build: compile + test + assemble
-./gradlew assemble                       # Build JARs without running tests
-./gradlew compileJava compileKotlin      # Compile only
-./gradlew clean                          # Clean build outputs
-./gradlew :rbcs-server:compileKotlin     # Compile a single module
-./gradlew -q version                     # Print project version
+cd rust
+cargo build                                    # debug build
+cargo build --release                          # release binary at target/release/rbcs
+cargo check --workspace --all-features         # type check everything
+cargo build --no-default-features --features redis,memcache   # trimmed build
 ```
 
 ## Test Commands
 
 ```bash
-./gradlew test                           # Run all tests (all modules)
-./gradlew :rbcs-server:test              # Run tests for a single module
-./gradlew :rbcs-server:test --tests "net.woggioni.rbcs.server.test.NoAuthServerTest"
-                                         # Run a single test class
-./gradlew :rbcs-server:test --tests "net.woggioni.rbcs.server.test.NoAuthServerTest.putWithNoAuthorizationHeader"
-                                         # Run a single test method
-./gradlew test --tests "*TlsServer*"     # Run tests matching a pattern
-./gradlew :rbcs-server:jacocoTestReport  # Generate code coverage (rbcs-server only)
+cd rust
+cargo test --workspace --all-features          # all tests, all features
+cargo test -p rbcs-server                      # one crate
+cargo test -p rbcs-server --test security      # one integration test binary
+cargo test -p rbcs-server --test security tls_client_certificate_authentication
+cargo test -p rbcs-common shipped_examples     # example configs stay valid
 ```
 
-**Test framework:** JUnit 5 (Jupiter). Tests are integration-style — they start real Netty
-servers and use `java.net.http.HttpClient` to make HTTP requests. Netty leak detection is
-set to `PARANOID` in test configurations.
-
-**Test locations:** `src/test/kotlin/` and `src/test/java/` following standard Gradle layout.
-Test resources (XML configs, logback) are in `src/test/resources/`.
+Tests are integration-style: they start real servers on ephemeral ports and
+drive them with hyper/reqwest clients. TLS tests generate certificates with
+`rcgen`; the memcache backend is tested against an in-process mock server.
 
 ## Lint / Format
 
-No linting or formatting tools are configured (no Checkstyle, Detekt, ktlint, Spotless, or
-similar). Follow the existing code style described below.
+```bash
+cd rust
+cargo fmt --all
+cargo clippy --workspace --all-features --all-targets
+```
+
+CI enforces formatting and runs the full test suite; keep clippy warning-free.
 
 ## Code Style Guidelines
 
-### Language Split
+- **Edition 2024**, standard `rustfmt` formatting, no `unsafe` outside of
+  test environment manipulation.
+- **Error handling**: `thiserror` for library errors (`CacheError` in
+  `rbcs-api`, `ConfigError` in `rbcs-common`, `ServerError`/`HttpError` in
+  `rbcs-server`), `anyhow` only at the CLI boundary. No `unwrap()` in
+  non-test code unless the invariant is proven by validation (document it).
+- **Async**: tokio; `async_trait` for the `CacheBackend` trait; never block
+  inside async functions. Streaming is expressed with
+  `rbcs_api::ByteStream` (`Stream<Item = io::Result<Bytes>>`); avoid buffering
+  whole request bodies in memory in server code.
+- **Logging**: `tracing` macros with structured fields, for example
+  `debug!(key = %key, "cache hit")`. `println!` is only for user-facing CLI
+  output.
+- **Configuration**: the TOML schema lives in
+  `rbcs-common/src/config.rs`. Structs use
+  `#[serde(deny_unknown_fields, rename_all = "kebab-case")]`, defaults live in
+  `mod defaults`, and every rule that serde cannot express goes into
+  `validate()`. Add tests for new fields, including invalid values.
+- **Features**: Redis/memcache/OTel must remain optional. When adding a
+  backend, implement `CacheBackend` in its own crate and extend the
+  `#[cfg(feature = ...)]` arms of `cache::create_backend`.
+- **Storage format**: all backends store values through
+  `rbcs_api::envelope` (magic/version/flags/metadata/payload). Do not invent
+  per-backend formats.
+- **Tests**: unit tests in `#[cfg(test)] mod tests` next to the code;
+  integration tests in `crates/<crate>/tests/`. Prefer real sockets and
+  temporary directories over mocks.
+- **Comments/docs**: doc comments on public items; inline comments only where
+  the logic is non-obvious.
 
-- **Java** for `rbcs-api` (public API consumed by Java clients) with Lombok annotations
-- **Kotlin** for all implementation modules
-- **`module-info.java`** in every module (JPMS)
+## HTTP Protocol
 
-### Import Ordering (Kotlin)
+- `GET /<key>` → `200` with the stored body (optionally compressed), or `404`
+- `PUT /<key>` → `201` with the key as body; `Content-Type` and
+  `Content-Disposition` are stored as metadata; `413` when the body exceeds
+  `connection.max-request-size`
+- `TRACE /<key>` → `200` echoing the request line, headers and body (health
+  check)
+- Requests outside the configured `path` prefix → `400`; unsupported methods
+  → `405`; failed authentication → `401`; missing role → `403`; over quota →
+  `429` with `Retry-After`
 
-Three groups separated by blank lines, each alphabetically sorted:
-1. External/third-party (`io.netty.*`, `org.slf4j.*`)
-2. Java standard library (`java.*`, `javax.*`)
-3. Internal project (`net.woggioni.rbcs.*`)
+## Configuration
 
-Import aliases are rare; used only to resolve conflicts:
-`import io.netty.util.concurrent.Future as NettyFuture`
-
-### Naming Conventions
-
-| Element             | Convention              | Examples                                          |
-|---------------------|-------------------------|---------------------------------------------------|
-| Classes/interfaces  | PascalCase              | `RemoteBuildCacheServer`, `CacheHandler`           |
-| Abstract classes    | `Abstract` prefix       | `AbstractServerTest`, `AbstractNettyHttpAuthenticator` |
-| Functions/methods   | camelCase               | `loadConfiguration()`, `sendShutdownSignal()`      |
-| Variables/properties| camelCase               | `bucketManager`, `sslContext`                      |
-| Constants           | SCREAMING_SNAKE_CASE    | `SSL_HANDLER_NAME`, `RBCS_NAMESPACE_URI`           |
-| Handler names       | `val NAME = ...::class.java.name` in companion object                    |
-| Packages            | lowercase dot-separated | `net.woggioni.rbcs.server.throttling`              |
-| Enum values         | PascalCase              | `Role.Reader`, `Role.Writer`                       |
-| Kotlin files        | PascalCase matching primary class; lowercase for files with only top-level functions |
-
-### Error Handling
-
-- Custom unchecked exception hierarchy rooted at `RbcsException extends RuntimeException`
-- Domain subclasses: `CacheException`, `ConfigurationException`, `ContentTooLargeException`
-- Async errors propagated via `CompletableFuture.completeExceptionally()`
-- Synchronous errors thrown directly: `throw IllegalArgumentException(...)`
-- Kotlin null safety idioms preferred over null checks: `?.let`, `?:`, `takeIf`
-- `ExceptionHandler` maps exception types to HTTP responses via exhaustive `when`
-
-### Type Annotations
-
-- **Kotlin:** Heavy use of type inference for local variables. Explicit types required on:
-  - Class properties: `private val sslContext: SslContext?`
-  - Non-trivial return types: `fun run(): ServerHandle`
-  - `lateinit var` in tests: `protected lateinit var cfg: Configuration`
-- **Java:** Lombok `@Value` for immutable data classes; modern pattern matching with `instanceof`
-- No `typealias` declarations are used in this project
-
-### Async Patterns
-
-- Primary abstraction: `CompletableFuture<T>` — **no Kotlin coroutines**
-- Netty event-driven callbacks (`ChannelFuture`, `GenericFutureListener`)
-- Custom `AsyncCloseable` interface wraps `CompletableFuture<Void>` for async shutdown
-- Retry logic uses `CompletableFuture` composition with exponential backoff + jitter
-- Virtual threads used selectively (background GC, configurable event executors)
-- Connection pooling via Netty `FixedChannelPool`
-
-### Logging
-
-- SLF4J via custom Kotlin lazy-evaluation extension functions (defined in `rbcs-common`)
-- Logger creation: `private val log = createLogger<ClassName>()` (in companion object)
-- Lazy log calls: `log.debug { "message with ${interpolation}" }` (lambda only evaluated if enabled)
-- Channel-aware variants: `log.debug(ctx) { "message" }` (adds MDC: channel-id, remote-address)
-- Java classes use Lombok `@Slf4j`
-- String templates with `${}` for Kotlin log messages
-
-### Kotlin Idioms
-
-- `apply` as builder pattern: `ServerBootstrap().apply { group(...); option(...) }`
-- `also` for side effects, `let` for transformation, `run` for scoping
-- Trailing commas in constructor parameter lists and multi-line function calls
-- `sealed class`/`sealed interface` for algebraic types (e.g., `OperationOutcome`, `Authentication`)
-- `data class` for value types; `companion object` for static members and constants
-- No trailing semicolons
-
-### Java Idioms (API module)
-
-- Lombok annotations: `@Value`, `@Getter`, `@RequiredArgsConstructor`, `@EqualsAndHashCode.Include`
-- `sealed interface` with `final` permitted subtypes (e.g., `CacheMessage`)
-- `@FunctionalInterface` on single-method interfaces
-- JPMS `module-info.java` in every module with `requires`, `exports`, `uses`, `provides`
-
-### Testing Patterns
-
-- `@TestInstance(Lifecycle.PER_CLASS)` — single instance per test class
-- `@TestMethodOrder(MethodOrderer.OrderAnnotation)` with `@Order(n)` for sequential execution
-- Abstract base class hierarchy: `AbstractServerTest` → `AbstractBasicAuthServerTest` → concrete
-- Server lifecycle in `@BeforeAll` / `@AfterAll` (start/stop real Netty server)
-- `@TempDir` for temporary directories
-- `@ParameterizedTest` with `@ValueSource` and `@ArgumentsSource` for parameterized tests
-- Assertions via `org.junit.jupiter.api.Assertions` (`assertEquals`, `assertArrayEquals`)
-- No mocking framework — all tests are integration-style against real servers
-
-### Documentation
-
-Minimal doc comments in the codebase. Inline comments used sparingly for clarification.
-When adding new public API, follow existing style — doc comments are not enforced but
-are welcome on complex logic.
+TOML files (`rbcs-server.toml`, `rbcs-client.toml`), discovered through
+`RBCS_CONFIGURATION_DIR` or the OS config directory. `${env:NAME}` /
+`${env:NAME:-default}` interpolation is applied to code lines only (comments
+are left untouched). Examples live in `rust/conf/` and are validated by a
+test in `rbcs-common`.
 
 ## Module Dependency Graph
 
 ```
-rbcs-api        → (standalone, Lombok, Netty types)
-rbcs-common     → Netty, Kotlin stdlib
-rbcs-server     → rbcs-api, rbcs-common
-rbcs-server-memcache → rbcs-api, rbcs-common
-rbcs-server-s3  → rbcs-api, rbcs-common
-rbcs-client     → rbcs-api, rbcs-common
-rbcs-cli        → rbcs-client, rbcs-server (Picocli for CLI)
-rbcs-servlet    → rbcs-api, rbcs-common (Jakarta Servlet/CDI)
-docker          → rbcs-cli, rbcs-server-memcache
+rbcs-api                       → (standalone)
+rbcs-common                    → rbcs-api
+rbcs-server                    → rbcs-api, rbcs-common, [rbcs-server-redis], [rbcs-server-memcache]
+rbcs-server-redis              → rbcs-api, rbcs-common
+rbcs-server-memcache           → rbcs-api, rbcs-common
+rbcs-server-otel               → (standalone, tracing/OTel only)
+rbcs-client                    → rbcs-api, rbcs-common
+rbcs-cli                       → all of the above
 ```
-
-## Plugin System
-
-Cache backends use the `ServiceLoader` pattern via JPMS `provides`/`uses` directives.
-To add a new cache provider, implement `CacheProvider<T extends Configuration.Cache>` and
-register it in your module's `module-info.java`. Register it a second time in
-`src/main/resources/META-INF/services/net.woggioni.rbcs.api.CacheProvider` too, that's the
-entry the test JVMs see because they put every module on the class path.
-
-## Configuration
-
-- XML-based with XSD schema validation
-- Schemas in `src/main/resources/.../schema/*.xsd`
-- Default config loaded from JPMS resources: `jpms://net.woggioni.rbcs.server/...`
