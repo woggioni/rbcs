@@ -1,0 +1,22 @@
+[package]
+name = "rbcs-server-memcache"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Memcache cache backend for RBCS"
+
+[dependencies]
+rbcs-api = { path = "../rbcs-api" }
+rbcs-common = { path = "../rbcs-common" }
+
+async-compression.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+flate2.workspace = true
+futures-util.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true

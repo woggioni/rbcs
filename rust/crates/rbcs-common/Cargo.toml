@@ -1,0 +1,31 @@
+[package]
+name = "rbcs-common"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Shared configuration and utility code for RBCS"
+
+[dependencies]
+rbcs-api = { path = "../rbcs-api" }
+
+argon2.workspace = true
+base64.workspace = true
+digest = "0.10"
+directories.workspace = true
+humantime.workspace = true
+humantime-serde.workspace = true
+ipnet.workspace = true
+md-5.workspace = true
+regex.workspace = true
+serde.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+sha3.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true

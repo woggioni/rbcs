@@ -1,0 +1,17 @@
+[package]
+name = "rbcs-server-otel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "OpenTelemetry integration for RBCS"
+
+[dependencies]
+opentelemetry = "0.31"
+opentelemetry-otlp = { version = "0.31", default-features = false, features = ["http-proto", "reqwest-client"] }
+opentelemetry_sdk = { version = "0.31", features = ["rt-tokio", "experimental_trace_batch_span_processor_with_async_runtime"] }
+tracing.workspace = true
+tracing-opentelemetry = "0.32"
+tracing-subscriber.workspace = true

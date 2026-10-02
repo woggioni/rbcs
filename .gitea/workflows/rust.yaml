@@ -1,0 +1,35 @@
+name: Rust CI
+on:
+  push:
+    branches:
+      - 'dev'
+      - 'master'
+    tags:
+      - '*'
+  pull_request:
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: hostinger
+    timeout-minutes: 60
+    container:
+      image: gitea.woggioni.net/woggioni/gitea-runner/archlinux:latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+      - name: Install Rust
+        run: |
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+      - name: Format check
+        working-directory: rust
+        run: cargo fmt --all -- --check
+      - name: Test
+        working-directory: rust
+        run: cargo test --workspace --all-features
+      - name: Release build
+        working-directory: rust
+        run: cargo build --release --locked --workspace --bin rbcs

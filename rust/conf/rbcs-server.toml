@@ -1,0 +1,127 @@
+# RBCS server configuration example.
+#
+# String values support ${env:NAME} and ${env:NAME:-default} interpolation.
+
+# URI path prefix under which the cache is served (default: no prefix).
+# path = "/cache"
+
+[bind]
+host = "127.0.0.1"
+port = 8080
+backlog = 1024
+# Enable HAProxy proxy-protocol support (v1 and v2).
+proxy-protocol = false
+# Only these CIDR ranges are trusted to forward the client address.
+# An empty list trusts every proxy.
+# trusted-proxies = ["192.168.0.0/24", "::1/128"]
+
+[connection]
+# Close connections after this period without reads or writes.
+idle-timeout = "30s"
+# Close connections after this period without reads.
+read-idle-timeout = "60s"
+# Close connections after this period without writes.
+write-idle-timeout = "60s"
+# Requests larger than this are rejected with 413.
+max-request-size = "64MiB"
+# Maximum size of a single socket write.
+chunk-size = "64KiB"
+
+[rate-limiter]
+# Wait for the quota instead of replying 429.
+delay-response = false
+max-queued-messages = 100
+message-buffer-size = "1MiB"
+
+# Filesystem storage backend (default in the generated configuration).
+[cache]
+type = "filesystem"
+path = "/var/cache/rbcs"
+max-age = "7d"
+digest = "SHA3-224"
+enable-compression = true
+compression-level = -1
+
+# In-memory storage backend.
+# [cache]
+# type = "in-memory"
+# max-age = "1d"
+# max-size = "256MiB"
+# digest = "MD5"
+# enable-compression = true
+
+# Redis storage backend.
+# [cache]
+# type = "redis"
+# max-age = "7d"
+# digest = "SHA-256"
+# key-prefix = "rbcs:"
+# enable-compression = true
+# compression-level = 6
+# servers = [
+#     { host = "127.0.0.1", port = 6379, max-connections = 4, connection-timeout = "5s" },
+# ]
+
+# Memcached storage backend.
+# [cache]
+# type = "memcache"
+# max-age = "7d"
+# digest = "SHA-256"
+# key-prefix = "rbcs:"
+# servers = [
+#     { host = "127.0.0.1", port = 11211, max-connections = 4, connection-timeout = "5s" },
+# ]
+
+# TLS (PEM files). Enabling client-ca-file allows client certificates;
+# require-client-certificate additionally rejects clients without one.
+# [tls]
+# cert-file = "/etc/rbcs/server.pem"
+# key-file = "/etc/rbcs/server.key"
+# client-ca-file = "/etc/rbcs/ca.pem"
+# require-client-certificate = false
+
+# Authentication: "none", "basic", "client-certificate" or
+# "forwarded-client-certificate".
+# [authentication]
+# type = "basic"
+
+# HTTP basic authentication users; generate hashes with `rbcs password`.
+# [[users]]
+# name = "build-cache-user"
+# password = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$..."
+# quota = { calls = 100, period = "1s" }
+
+# Allow unauthenticated access.
+# [anonymous]
+# quota = { calls = 10, period = "60s" }
+
+# Groups assign roles (reader, writer, healthcheck) to their members.
+# [[groups]]
+# name = "readers"
+# roles = ["reader"]
+# users = ["anonymous"]
+
+# [[groups]]
+# name = "writers"
+# roles = ["reader", "writer", "healthcheck"]
+# users = ["build-cache-user"]
+# user-quota = { calls = 50, period = "1s" }
+# group-quota = { calls = 1000, period = "1m" }
+
+# TLS client certificate authentication.
+# [authentication]
+# type = "client-certificate"
+# [authentication.user-extractor]
+# attribute-name = "CN"
+# pattern = "(.*)"
+# [authentication.group-extractor]
+# attribute-name = "O"
+# pattern = "(.*)"
+
+# Client certificate authentication with a DN forwarded by a trusted proxy.
+# [authentication]
+# type = "forwarded-client-certificate"
+# header-name = "X-Client-Cert-Subject-DN"
+# [authentication.user-extractor]
+# attribute-name = "CN"
+# pattern = "(.*)"
