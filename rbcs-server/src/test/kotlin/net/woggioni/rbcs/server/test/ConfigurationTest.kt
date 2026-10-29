@@ -8,6 +8,7 @@ import net.woggioni.rbcs.common.Xml
 import net.woggioni.rbcs.server.configuration.Parser
 import net.woggioni.rbcs.server.configuration.Serializer
 import org.junit.jupiter.api.Assertions
+import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
@@ -38,6 +39,15 @@ class ConfigurationTest {
 
         val parsed = Parser.parse(Xml.parseXml(configFile.toUri().toURL()))
         Assertions.assertEquals(cfg, parsed)
+    }
+
+    @Test
+    fun requireClientCertificateIsReadFromTrustStore() {
+        RbcsUrlStreamHandlerFactory.install()
+        val doc = Xml.parseXml("classpath:net/woggioni/rbcs/server/test/valid/rbcs-tls.xml".toUrl())
+        val cfg = Parser.parse(doc)
+
+        Assertions.assertTrue(cfg.tls.trustStore.isRequireClientCertificate)
     }
 
     @ValueSource(

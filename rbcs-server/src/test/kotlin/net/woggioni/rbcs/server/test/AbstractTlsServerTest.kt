@@ -53,6 +53,7 @@ abstract class AbstractTlsServerTest : AbstractServerTest() {
     private val serverPath : String? = null
 
     protected abstract val users : List<Configuration.User>
+    protected open val requireClientCertificate = false
 
     protected fun createKeyStoreAndTrustStore() {
         ca = CertificateUtils.createCertificateAuthority(CA_CERTIFICATE_ENTRY, 30)
@@ -173,7 +174,7 @@ abstract class AbstractTlsServerTest : AbstractServerTest() {
             ),
             Configuration.Tls(
                 Configuration.KeyStore(this.serverKeyStoreFile, null, SERVER_CERTIFICATE_ENTRY, PASSWORD),
-                Configuration.TrustStore(this.trustStoreFile, null, false, false),
+                Configuration.TrustStore(this.trustStoreFile, null, false, requireClientCertificate),
             )
         )
         Xml.write(Serializer.serialize(cfg), System.out)

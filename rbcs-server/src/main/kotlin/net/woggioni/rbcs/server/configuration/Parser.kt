@@ -216,7 +216,7 @@ object Parser {
                                 val checkCertificateStatus = granChild.renderAttribute("check-certificate-status")
                                     ?.let(String::toBoolean)
                                     ?: false
-                                val requireClientCertificate = child.renderAttribute("require-client-certificate")
+                                val requireClientCertificate = granChild.renderAttribute("require-client-certificate")
                                     ?.let(String::toBoolean) ?: false
 
                                 trustStore = TrustStore(
