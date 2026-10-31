@@ -147,9 +147,19 @@ class InMemoryCacheHandler(
         }
     }
 
-    override fun exceptionCaught(ctx: ChannelHandlerContext, cause: Throwable) {
-        inProgressRequest?.close()
+    private fun closeRequest() {
+        val request = inProgressRequest
         inProgressRequest = null
+        request?.close()
+    }
+
+    override fun channelInactive(ctx: ChannelHandlerContext) {
+        closeRequest()
+        super.channelInactive(ctx)
+    }
+
+    override fun exceptionCaught(ctx: ChannelHandlerContext, cause: Throwable) {
+        closeRequest()
         super.exceptionCaught(ctx, cause)
     }
 }

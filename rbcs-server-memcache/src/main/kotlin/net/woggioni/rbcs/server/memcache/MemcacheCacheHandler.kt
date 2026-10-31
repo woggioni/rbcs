@@ -5,6 +5,7 @@ import java.io.ObjectInputStream
 import java.io.ObjectOutputStream
 import java.nio.ByteBuffer
 import java.nio.channels.Channels
+import java.nio.channels.ClosedChannelException
 import java.nio.channels.FileChannel
 import java.nio.channels.ReadableByteChannel
 import java.nio.file.Files
@@ -243,6 +244,8 @@ class MemcacheCacheHandler(
         }
     }
 
+    private val requestLock = Any()
+    private var disconnected = false
     private var inProgressRequest: InProgressRequest? = null
 
     override fun channelRead0(ctx: ChannelHandlerContext, msg: CacheMessage) {
@@ -275,55 +278,61 @@ class MemcacheCacheHandler(
         }
         val responseHandler = object : MemcacheResponseHandler {
             override fun responseReceived(response: BinaryMemcacheResponse) {
-                val status = response.status()
-                when (status) {
-                    BinaryMemcacheResponseStatus.SUCCESS -> {
-                        log.debug(ctx) {
-                            "Cache hit for key ${msg.key} on memcache"
-                        }
-                        inProgressRequest = InProgressGetRequest(msg.key, ctx)
-                    }
-
-                    BinaryMemcacheResponseStatus.KEY_ENOENT -> {
-                        log.debug(ctx) {
-                            "Cache miss for key ${msg.key} on memcache"
-                        }
+                synchronized(requestLock) {
+                    if (disconnected) {
                         telemetryController?.endSpan(memcacheSpan)
-                        sendMessageAndFlush(ctx, CacheValueNotFoundResponse(msg.key))
+                        return
                     }
+                    val status = response.status()
+                    when (status) {
+                        BinaryMemcacheResponseStatus.SUCCESS -> {
+                            log.debug(ctx) {
+                                "Cache hit for key ${msg.key} on memcache"
+                            }
+                            inProgressRequest = InProgressGetRequest(msg.key, ctx)
+                        }
 
-                    else -> {
-                        val ex = MemcacheException(status)
-                        telemetryController?.endSpan(memcacheSpan, ex)
-                        this@MemcacheCacheHandler.exceptionCaught(ctx, ex)
+                        BinaryMemcacheResponseStatus.KEY_ENOENT -> {
+                            log.debug(ctx) {
+                                "Cache miss for key ${msg.key} on memcache"
+                            }
+                            telemetryController?.endSpan(memcacheSpan)
+                            sendMessageAndFlush(ctx, CacheValueNotFoundResponse(msg.key))
+                        }
+
+                        else -> {
+                            val ex = MemcacheException(status)
+                            telemetryController?.endSpan(memcacheSpan, ex)
+                            this@MemcacheCacheHandler.exceptionCaught(ctx, ex)
+                        }
                     }
                 }
             }
 
             override fun contentReceived(content: MemcacheContent) {
-                log.trace(ctx) {
-                    "${if (content is LastMemcacheContent) "Last chunk" else "Chunk"} of ${
-                        content.content().readableBytes()
-                    } bytes received from memcache for key ${msg.key}"
-                }
-                (inProgressRequest as? InProgressGetRequest)?.let { inProgressGetRequest ->
-                    inProgressGetRequest.write(content.content())
-                    if (content is LastMemcacheContent) {
-                        inProgressRequest = null
-                        inProgressGetRequest.commit()
-                        telemetryController?.endSpan(memcacheSpan)
+                synchronized(requestLock) {
+                    if (disconnected) {
+                        if (content is LastMemcacheContent) telemetryController?.endSpan(memcacheSpan)
+                        return
+                    }
+                    log.trace(ctx) {
+                        "${if (content is LastMemcacheContent) "Last chunk" else "Chunk"} of ${
+                            content.content().readableBytes()
+                        } bytes received from memcache for key ${msg.key}"
+                    }
+                    (inProgressRequest as? InProgressGetRequest)?.let { inProgressGetRequest ->
+                        inProgressGetRequest.write(content.content())
+                        if (content is LastMemcacheContent) {
+                            inProgressRequest = null
+                            inProgressGetRequest.commit()
+                            telemetryController?.endSpan(memcacheSpan)
+                        }
                     }
                 }
             }
 
             override fun exceptionCaught(ex: Throwable) {
                 telemetryController?.endSpan(memcacheSpan, ex)
-                (inProgressRequest as? InProgressGetRequest).let { inProgressGetRequest ->
-                    inProgressGetRequest?.let {
-                        inProgressRequest = null
-                        it.rollback()
-                    }
-                }
                 this@MemcacheCacheHandler.exceptionCaught(ctx, ex)
             }
         }
@@ -377,31 +386,49 @@ class MemcacheCacheHandler(
                 this@MemcacheCacheHandler.exceptionCaught(ctx, ex)
             }
         }
-        inProgressRequest = InProgressPutRequest(ctx.channel(), msg.metadata, key, requestController, ctx.alloc(), msg.key, memcacheSpanRef)
+        val putRequest = InProgressPutRequest(
+            ctx.channel(), msg.metadata, key, requestController, ctx.alloc(), msg.key, memcacheSpanRef
+        )
+        synchronized(requestLock) {
+            if (disconnected) {
+                requestController.thenAccept { controller ->
+                    controller.exceptionCaught(ClosedChannelException())
+                }
+                putRequest.rollback()
+            } else {
+                inProgressRequest = putRequest
+            }
+        }
     }
 
     private fun handleCacheContent(ctx: ChannelHandlerContext, msg: CacheContent) {
-        val request = inProgressRequest
-        when (request) {
-            is InProgressPutRequest -> {
-                log.trace(ctx) {
-                    "Received chunk of ${msg.content().readableBytes()} bytes for memcache"
+        synchronized(requestLock) {
+            if (disconnected) return
+            when (val request = inProgressRequest) {
+                is InProgressPutRequest -> {
+                    log.trace(ctx) {
+                        "Received chunk of ${msg.content().readableBytes()} bytes for memcache"
+                    }
+                    request.write(msg.content())
                 }
-                request.write(msg.content())
-            }
 
-            is InProgressGetRequest -> {
-                msg.release()
+                is InProgressGetRequest -> {
+                    msg.release()
+                }
             }
         }
     }
 
     private fun handleLastCacheContent(ctx: ChannelHandlerContext, msg: LastCacheContent) {
-        val request = inProgressRequest
+        val request = synchronized(requestLock) {
+            if (disconnected) return
+            inProgressRequest?.also {
+                if (it is InProgressPutRequest) inProgressRequest = null
+            }
+        }
         when (request) {
             is InProgressPutRequest -> {
                 val putRequest = request
-                inProgressRequest = null
                 log.trace(ctx) {
                     "Received last chunk of ${msg.content().readableBytes()} bytes for memcache"
                 }
@@ -478,22 +505,30 @@ class MemcacheCacheHandler(
         }
     }
 
-    override fun exceptionCaught(ctx: ChannelHandlerContext, cause: Throwable) {
-        val request = inProgressRequest
+    private fun rollbackRequest(cause: Throwable, disconnect: Boolean = false) {
+        val request = synchronized(requestLock) {
+            if (disconnect) disconnected = true
+            inProgressRequest.also { inProgressRequest = null }
+        }
         when (request) {
             is InProgressPutRequest -> {
-                inProgressRequest = null
                 request.requestController.thenAccept { controller ->
                     controller.exceptionCaught(cause)
                 }
                 request.rollback()
             }
 
-            is InProgressGetRequest -> {
-                inProgressRequest = null
-                request.rollback()
-            }
+            is InProgressGetRequest -> request.rollback()
         }
+    }
+
+    override fun channelInactive(ctx: ChannelHandlerContext) {
+        rollbackRequest(ClosedChannelException(), true)
+        super.channelInactive(ctx)
+    }
+
+    override fun exceptionCaught(ctx: ChannelHandlerContext, cause: Throwable) {
+        rollbackRequest(cause)
         super.exceptionCaught(ctx, cause)
     }
 }

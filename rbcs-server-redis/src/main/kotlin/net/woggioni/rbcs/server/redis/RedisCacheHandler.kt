@@ -25,6 +25,7 @@ import io.netty.handler.codec.redis.ErrorRedisMessage
 import io.netty.handler.codec.redis.FullBulkStringRedisMessage
 import io.netty.handler.codec.redis.RedisMessage
 import io.netty.handler.codec.redis.SimpleStringRedisMessage
+import io.netty.util.ReferenceCountUtil
 import net.woggioni.rbcs.api.CacheHandler
 import net.woggioni.rbcs.api.CacheValueMetadata
 import net.woggioni.rbcs.api.exception.ContentTooLargeException
@@ -231,6 +232,8 @@ class RedisCacheHandler(
         }
     }
 
+    private val requestLock = Any()
+    private var disconnected = false
     private var inProgressRequest: InProgressRequest? = null
 
     override fun channelRead0(ctx: ChannelHandlerContext, msg: CacheMessage) {
@@ -262,38 +265,45 @@ class RedisCacheHandler(
         }
         val responseHandler = object : RedisResponseHandler {
             override fun responseReceived(response: RedisMessage) {
-                when (response) {
-                    is FullBulkStringRedisMessage -> {
-                        if (response === FullBulkStringRedisMessage.NULL_INSTANCE || response.content().readableBytes() == 0) {
-                            log.debug(ctx) {
-                                "Cache miss for key ${msg.key} on Redis"
+                synchronized(requestLock) {
+                    if (disconnected) {
+                        telemetryController?.endSpan(redisSpan)
+                        ReferenceCountUtil.release(response)
+                        return
+                    }
+                    when (response) {
+                        is FullBulkStringRedisMessage -> {
+                            if (response === FullBulkStringRedisMessage.NULL_INSTANCE || response.content().readableBytes() == 0) {
+                                log.debug(ctx) {
+                                    "Cache miss for key ${msg.key} on Redis"
+                                }
+                                telemetryController?.endSpan(redisSpan)
+                                sendMessageAndFlush(ctx, CacheValueNotFoundResponse(msg.key))
+                            } else {
+                                log.debug(ctx) {
+                                    "Cache hit for key ${msg.key} on Redis"
+                                }
+                                telemetryController?.endSpan(redisSpan)
+                                val getRequest = InProgressGetRequest(msg.key, ctx)
+                                inProgressRequest = getRequest
+                                getRequest.processResponse(response.content())
+                                inProgressRequest = null
+                            }
+                        }
+
+                        is ErrorRedisMessage -> {
+                            val ex = RedisException("Redis error for GET ${msg.key}: ${response.content()}")
+                            telemetryController?.endSpan(redisSpan, ex)
+                            this@RedisCacheHandler.exceptionCaught(ctx, ex)
+                        }
+
+                        else -> {
+                            log.warn(ctx) {
+                                "Unexpected response type from Redis for key ${msg.key}: ${response.javaClass.name}"
                             }
                             telemetryController?.endSpan(redisSpan)
                             sendMessageAndFlush(ctx, CacheValueNotFoundResponse(msg.key))
-                        } else {
-                            log.debug(ctx) {
-                                "Cache hit for key ${msg.key} on Redis"
-                            }
-                            telemetryController?.endSpan(redisSpan)
-                            val getRequest = InProgressGetRequest(msg.key, ctx)
-                            inProgressRequest = getRequest
-                            getRequest.processResponse(response.content())
-                            inProgressRequest = null
                         }
-                    }
-
-                    is ErrorRedisMessage -> {
-                        val ex = RedisException("Redis error for GET ${msg.key}: ${response.content()}")
-                        telemetryController?.endSpan(redisSpan, ex)
-                        this@RedisCacheHandler.exceptionCaught(ctx, ex)
-                    }
-
-                    else -> {
-                        log.warn(ctx) {
-                            "Unexpected response type from Redis for key ${msg.key}: ${response.javaClass.name}"
-                        }
-                        telemetryController?.endSpan(redisSpan)
-                        sendMessageAndFlush(ctx, CacheValueNotFoundResponse(msg.key))
                     }
                 }
             }
@@ -322,30 +332,42 @@ class RedisCacheHandler(
         val keyBuf = ctx.alloc().buffer().also {
             it.writeBytes(keyBytes)
         }
-        inProgressRequest = InProgressPutRequest(ctx.channel(), msg.metadata, msg.key, keyBuf, ctx.alloc())
+        synchronized(requestLock) {
+            if (disconnected) {
+                keyBuf.release()
+                return
+            }
+            inProgressRequest = InProgressPutRequest(ctx.channel(), msg.metadata, msg.key, keyBuf, ctx.alloc())
+        }
     }
 
     private fun handleCacheContent(ctx: ChannelHandlerContext, msg: CacheContent) {
-        val request = inProgressRequest
-        when (request) {
-            is InProgressPutRequest -> {
-                log.trace(ctx) {
-                    "Received chunk of ${msg.content().readableBytes()} bytes for Redis"
+        synchronized(requestLock) {
+            if (disconnected) return
+            when (val request = inProgressRequest) {
+                is InProgressPutRequest -> {
+                    log.trace(ctx) {
+                        "Received chunk of ${msg.content().readableBytes()} bytes for Redis"
+                    }
+                    request.write(msg.content())
                 }
-                request.write(msg.content())
-            }
 
-            is InProgressGetRequest -> {
-                msg.release()
+                is InProgressGetRequest -> {
+                    msg.release()
+                }
             }
         }
     }
 
     private fun handleLastCacheContent(ctx: ChannelHandlerContext, msg: LastCacheContent) {
-        val request = inProgressRequest
+        val request = synchronized(requestLock) {
+            if (disconnected) return
+            inProgressRequest?.also {
+                if (it is InProgressPutRequest) inProgressRequest = null
+            }
+        }
         when (request) {
             is InProgressPutRequest -> {
-                inProgressRequest = null
                 log.trace(ctx) {
                     "Received last chunk of ${msg.content().readableBytes()} bytes for Redis"
                 }
@@ -435,19 +457,24 @@ class RedisCacheHandler(
         }
     }
 
-    override fun exceptionCaught(ctx: ChannelHandlerContext, cause: Throwable) {
-        val request = inProgressRequest
-        when (request) {
-            is InProgressPutRequest -> {
-                inProgressRequest = null
-                request.rollback()
-            }
-
-            is InProgressGetRequest -> {
-                inProgressRequest = null
-                request.rollback()
-            }
+    private fun rollbackRequest(disconnect: Boolean = false) {
+        val request = synchronized(requestLock) {
+            if (disconnect) disconnected = true
+            inProgressRequest.also { inProgressRequest = null }
         }
+        when (request) {
+            is InProgressPutRequest -> request.rollback()
+            is InProgressGetRequest -> request.rollback()
+        }
+    }
+
+    override fun channelInactive(ctx: ChannelHandlerContext) {
+        rollbackRequest(true)
+        super.channelInactive(ctx)
+    }
+
+    override fun exceptionCaught(ctx: ChannelHandlerContext, cause: Throwable) {
+        rollbackRequest()
         super.exceptionCaught(ctx, cause)
     }
 

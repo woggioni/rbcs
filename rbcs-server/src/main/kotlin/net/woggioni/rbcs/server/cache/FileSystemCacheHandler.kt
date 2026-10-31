@@ -57,7 +57,11 @@ class FileSystemCacheHandler(
         }
 
         fun rollback() {
-            fileSink.rollback()
+            try {
+                stream.close()
+            } finally {
+                fileSink.rollback()
+            }
         }
     }
 
@@ -130,8 +134,19 @@ class FileSystemCacheHandler(
         }
     }
 
+    private fun rollbackRequest() {
+        val request = inProgressRequest
+        inProgressRequest = null
+        (request as? InProgressPutRequest)?.rollback()
+    }
+
+    override fun channelInactive(ctx: ChannelHandlerContext) {
+        rollbackRequest()
+        super.channelInactive(ctx)
+    }
+
     override fun exceptionCaught(ctx: ChannelHandlerContext, cause: Throwable) {
-        (inProgressRequest as? InProgressPutRequest)?.rollback()
+        rollbackRequest()
         super.exceptionCaught(ctx, cause)
     }
 }

@@ -101,7 +101,7 @@ class FileSystemCache(
 
         fun rollback() {
             channel.close()
-            Files.delete(path)
+            Files.delete(tmpFile)
         }
     }
 
