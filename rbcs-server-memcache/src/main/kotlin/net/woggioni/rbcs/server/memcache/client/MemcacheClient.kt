@@ -79,7 +79,7 @@ class MemcacheClient(
                 val byte = key.readByte()
                 checksum = checksum xor byte.toInt()
             }
-            servers[checksum % servers.size]
+            servers[Math.floorMod(checksum, servers.size)]
         } else {
             servers.first()
         }
