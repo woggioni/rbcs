@@ -91,6 +91,7 @@ class NoAuthServerTest : AbstractServerTest() {
 
         val response: HttpResponse<String> = client.send(requestBuilder.build(), HttpResponse.BodyHandlers.ofString())
         Assertions.assertEquals(HttpResponseStatus.CREATED.code(), response.statusCode())
+        Assertions.assertEquals(key, response.body())
     }
 
     @Test

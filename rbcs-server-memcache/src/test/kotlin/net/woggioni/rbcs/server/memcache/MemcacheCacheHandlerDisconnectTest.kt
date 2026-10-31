@@ -5,7 +5,7 @@ import io.netty.channel.ChannelFactory
 import io.netty.channel.embedded.EmbeddedChannel
 import io.netty.channel.nio.NioEventLoopGroup
 import io.netty.channel.pool.FixedChannelPool
-import io.netty.channel.socket.NioSocketChannel
+import io.netty.channel.socket.nio.NioSocketChannel
 import io.netty.channel.socket.SocketChannel
 import io.netty.handler.codec.memcache.MemcacheContent
 import io.netty.handler.codec.memcache.binary.BinaryMemcacheResponse

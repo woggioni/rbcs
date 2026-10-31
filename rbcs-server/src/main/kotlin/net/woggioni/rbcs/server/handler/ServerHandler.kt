@@ -92,18 +92,18 @@ class ServerHandler(private val serverPrefix: Path, private val cacheHandlerSupp
                         log.debug(ctx) {
                             "Added value for key '${msg.key}' to build cache"
                         }
-                        val response = DefaultFullHttpResponse(httpVersion, HttpResponseStatus.CREATED)
                         val keyBytes = msg.key.toByteArray(Charsets.UTF_8)
+                        val response = DefaultFullHttpResponse(
+                            httpVersion,
+                            HttpResponseStatus.CREATED,
+                            ctx.alloc().buffer(keyBytes.size).writeBytes(keyBytes),
+                        )
                         response.headers().apply {
                             set(HttpHeaderNames.CONTENT_TYPE, HttpHeaderValues.TEXT_PLAIN)
-                            set(HttpHeaderNames.TRANSFER_ENCODING, HttpHeaderValues.CHUNKED)
                         }
+                        HttpUtil.setContentLength(response, keyBytes.size.toLong())
                         setKeepAliveHeader(response.headers())
-                        ctx.write(response)
-                        val buf = ctx.alloc().buffer(keyBytes.size).apply {
-                            writeBytes(keyBytes)
-                        }
-                        ctx.writeAndFlush(DefaultLastHttpContent(buf))
+                        ctx.writeAndFlush(response)
                     }
 
                     is CacheValueNotFoundResponse -> {
