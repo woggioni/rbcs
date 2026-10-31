@@ -313,17 +313,21 @@ class RedisCacheHandler(
                 this@RedisCacheHandler.exceptionCaught(ctx, ex)
             }
         }
-        client.sendCommand(keyBytes, ctx.alloc(), responseHandler).thenAccept { channel ->
-            val remoteAddr = channel.remoteAddress()
-            if (remoteAddr is InetSocketAddress) {
-                remoteAddr.hostString?.let { redisSpan?.setAttribute("server.address", it) }
-                redisSpan?.setAttribute("server.port", remoteAddr.port.toLong())
+        client.sendCommand(keyBytes, ctx.alloc(), responseHandler).whenComplete { channel, ex ->
+            if (ex != null) {
+                responseHandler.exceptionCaught(ex)
+            } else {
+                val remoteAddr = channel.remoteAddress()
+                if (remoteAddr is InetSocketAddress) {
+                    remoteAddr.hostString?.let { redisSpan?.setAttribute("server.address", it) }
+                    redisSpan?.setAttribute("server.port", remoteAddr.port.toLong())
+                }
+                log.trace(ctx) {
+                    "Sending GET request for key ${msg.key} to Redis"
+                }
+                val cmd = buildRedisCommand(ctx.alloc(), "GET", keyString)
+                channel.writeAndFlush(cmd)
             }
-            log.trace(ctx) {
-                "Sending GET request for key ${msg.key} to Redis"
-            }
-            val cmd = buildRedisCommand(ctx.alloc(), "GET", keyString)
-            channel.writeAndFlush(cmd)
         }
     }
 

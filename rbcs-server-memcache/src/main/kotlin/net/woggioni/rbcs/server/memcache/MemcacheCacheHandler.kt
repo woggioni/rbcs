@@ -336,15 +336,20 @@ class MemcacheCacheHandler(
                 this@MemcacheCacheHandler.exceptionCaught(ctx, ex)
             }
         }
-        client.sendRequest(key.retainedDuplicate(), responseHandler).thenAccept { requestHandle ->
-            log.trace(ctx) {
-                "Sending GET request for key ${msg.key} to memcache"
+        client.sendRequest(key.retainedDuplicate(), responseHandler).whenComplete { requestHandle, ex ->
+            if (ex != null) {
+                key.release()
+                responseHandler.exceptionCaught(ex)
+            } else {
+                log.trace(ctx) {
+                    "Sending GET request for key ${msg.key} to memcache"
+                }
+                val request = DefaultBinaryMemcacheRequest(key).apply {
+                    setOpcode(BinaryMemcacheOpcodes.GET)
+                }
+                requestHandle.sendRequest(request)
+                requestHandle.sendContent(LastMemcacheContent.EMPTY_LAST_CONTENT)
             }
-            val request = DefaultBinaryMemcacheRequest(key).apply {
-                setOpcode(BinaryMemcacheOpcodes.GET)
-            }
-            requestHandle.sendRequest(request)
-            requestHandle.sendContent(LastMemcacheContent.EMPTY_LAST_CONTENT)
         }
     }
 

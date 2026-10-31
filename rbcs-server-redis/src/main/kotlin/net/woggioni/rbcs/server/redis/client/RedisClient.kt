@@ -5,6 +5,7 @@ import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import io.netty.util.concurrent.Future as NettyFuture
 import io.netty.bootstrap.Bootstrap
 import io.netty.buffer.ByteBufAllocator
@@ -134,8 +135,18 @@ class RedisClient(
             override fun operationComplete(channelFuture: NettyFuture<Channel>) {
                 if (channelFuture.isSuccess) {
                     val channel = channelFuture.now
+                    val channelReleased = AtomicBoolean()
+                    fun releaseChannel() {
+                        if (channelReleased.compareAndSet(false, true)) {
+                            pool.release(channel)
+                            log.trace(channel) {
+                                "Channel released"
+                            }
+                        }
+                    }
                     var connectionClosedByTheRemoteServer = true
                     val closeCallback = {
+                        releaseChannel()
                         if (connectionClosedByTheRemoteServer) {
                             val ex = IOException("The Redis server closed the connection")
                             val completed = response.completeExceptionally(ex)
@@ -158,15 +169,13 @@ class RedisClient(
                             msg: RedisMessage,
                         ) {
                             pipeline.remove(this)
-                            pool.release(channel)
-                            log.trace(channel) {
-                                "Channel released"
-                            }
+                            releaseChannel()
                             responseHandler.responseReceived(msg)
                         }
 
                         override fun channelInactive(ctx: ChannelHandlerContext) {
                             closeCallback()
+                            releaseChannel()
                             ctx.fireChannelInactive()
                         }
 
@@ -174,10 +183,7 @@ class RedisClient(
                             connectionClosedByTheRemoteServer = false
                             pipeline.remove(this)
                             ctx.close()
-                            pool.release(channel)
-                            log.trace(channel) {
-                                "Channel released after exception"
-                            }
+                            releaseChannel()
                             responseHandler.exceptionCaught(cause)
                         }
                     }
