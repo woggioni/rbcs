@@ -8,6 +8,7 @@ import java.util.Base64
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509ExtendedTrustManager
@@ -216,11 +217,14 @@ class RemoteBuildCacheClient(private val profile: Configuration.Profile) : AutoC
                                         null
                                     }
                                 }
+                                response.release()
                                 OutcomeHandlerResult.Retry(retryAfter)
                             }
 
-                            HttpResponseStatus.INTERNAL_SERVER_ERROR, HttpResponseStatus.SERVICE_UNAVAILABLE ->
+                            HttpResponseStatus.INTERNAL_SERVER_ERROR, HttpResponseStatus.SERVICE_UNAVAILABLE -> {
+                                response.release()
                                 OutcomeHandlerResult.Retry()
+                            }
 
                             else -> OutcomeHandlerResult.DoNotRetry()
                         }
@@ -248,18 +252,18 @@ class RemoteBuildCacheClient(private val profile: Configuration.Profile) : AutoC
     fun healthCheck(nonce: ByteArray): CompletableFuture<ByteArray?> {
         return executeWithRetry {
             sendRequest(profile.serverURI, HttpMethod.TRACE, nonce)
-        }.thenApply {
-            val status = it.status()
-            if (it.status() != HttpResponseStatus.OK) {
-                throw HttpException(status)
-            } else {
-                it.content()
-            }
-        }.thenApply { maybeByteBuf ->
-            maybeByteBuf?.let {
-                val result = ByteArray(it.readableBytes())
-                it.getBytes(0, result)
-                result
+        }.thenApply { response ->
+            try {
+                val status = response.status()
+                if (status != HttpResponseStatus.OK) {
+                    throw HttpException(status)
+                }
+                val content = response.content()
+                ByteArray(content.readableBytes()).also {
+                    content.getBytes(content.readerIndex(), it)
+                }
+            } finally {
+                response.release()
             }
         }
     }
@@ -298,10 +302,14 @@ class RemoteBuildCacheClient(private val profile: Configuration.Profile) : AutoC
                 metadata.contentDisposition?.let { HttpHeaderNames.CONTENT_DISPOSITION to it }
             ).filterNotNull()
             sendRequest(profile.serverURI.resolve(key), HttpMethod.PUT, content, extraHeaders.asIterable())
-        }.thenApply {
-            val status = it.status()
-            if (it.status() != HttpResponseStatus.CREATED && it.status() != HttpResponseStatus.OK) {
-                throw HttpException(status)
+        }.thenApply { response ->
+            try {
+                val status = response.status()
+                if (status != HttpResponseStatus.CREATED && status != HttpResponseStatus.OK) {
+                    throw HttpException(status)
+                }
+            } finally {
+                response.release()
             }
         }
     }
@@ -320,6 +328,12 @@ class RemoteBuildCacheClient(private val profile: Configuration.Profile) : AutoC
                 if (channelFuture.isSuccess) {
                     val channel = channelFuture.now
                     val pipeline = channel.pipeline()
+                    val channelReleased = AtomicBoolean()
+                    fun releaseChannel() {
+                        if (channelReleased.compareAndSet(false, true)) {
+                            pool.release(channel)
+                        }
+                    }
 
                     val closeListener = GenericFutureListener<Future<Void>> {
                         responseFuture.completeExceptionally(IOException("The remote server closed the connection"))
@@ -339,7 +353,7 @@ class RemoteBuildCacheClient(private val profile: Configuration.Profile) : AutoC
                             pipeline.remove(this)
                             responseFuture.complete(response.retainedDuplicate())
                             if (!profile.connection.requestPipelining) {
-                                pool.release(channel)
+                                releaseChannel()
                             }
                         }
 
@@ -356,7 +370,7 @@ class RemoteBuildCacheClient(private val profile: Configuration.Profile) : AutoC
                         override fun channelInactive(ctx: ChannelHandlerContext) {
                             responseFuture.completeExceptionally(IOException("The remote server closed the connection"))
                             super.channelInactive(ctx)
-                            pool.release(channel)
+                            releaseChannel()
                         }
 
                         override fun userEventTriggered(ctx: ChannelHandlerContext, evt: Any) {
@@ -373,7 +387,7 @@ class RemoteBuildCacheClient(private val profile: Configuration.Profile) : AutoC
                                     ctx.close()
                                 }
                                 if (!profile.connection.requestPipelining) {
-                                    pool.release(channel)
+                                    releaseChannel()
                                 }
                             } else {
                                 super.userEventTriggered(ctx, evt)
@@ -425,7 +439,7 @@ class RemoteBuildCacheClient(private val profile: Configuration.Profile) : AutoC
                             log.warn(ex.message, ex)
                         }
                         if (profile.connection.requestPipelining) {
-                            pool.release(channel)
+                            releaseChannel()
                         }
                     }
                 } else {
