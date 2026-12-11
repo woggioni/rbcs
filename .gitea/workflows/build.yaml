@@ -32,6 +32,8 @@ jobs:
           cache-read-only: false
       - name: Execute Gradle build
         run: ./gradlew --no-daemon build
+      # The native image configuration step exercises every backend, so the runner needs memcached,
+      # redis and Garage listening on localhost (see GraalNativeImageConfiguration.kt)
       - name: Prepare Docker image build
         run: ./gradlew --no-daemon prepareDockerBuild
       - name: Publish artifacts
@@ -101,6 +103,19 @@ jobs:
             gitea.woggioni.net/woggioni/rbcs:redis
             gitea.woggioni.net/woggioni/rbcs:${{ github.ref_name }}-redis
           target: release-redis
+      - name: Build rbcs s3 Docker image
+        uses: docker/build-push-action@v6
+        with:
+          builder: "multiplatform-builder"
+          context: "docker/build/docker"
+          build-args: VERSION=${{ github.ref_name }},REVISION=${{ github.sha }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          pull: true
+          tags: |
+            gitea.woggioni.net/woggioni/rbcs:s3
+            gitea.woggioni.net/woggioni/rbcs:${{ github.ref_name }}-s3
+          target: release-s3
       - name: Build rbcs full Docker image
         uses: docker/build-push-action@v6
         with:
@@ -191,6 +206,17 @@ jobs:
           tags: |
             gitea.woggioni.net/woggioni/rbcs:dev-redis
           target: release-redis
+      - name: Build rbcs s3 Docker image
+        uses: docker/build-push-action@v6
+        with:
+          builder: "multiplatform-builder"
+          context: "docker/build/docker"
+          platforms: linux/amd64,linux/arm64
+          push: true
+          pull: true
+          tags: |
+            gitea.woggioni.net/woggioni/rbcs:dev-s3
+          target: release-s3
       - name: Build rbcs full Docker image
         uses: docker/build-push-action@v6
         with:

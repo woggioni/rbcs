@@ -28,6 +28,7 @@ import net.woggioni.rbcs.server.cache.InMemoryCacheConfiguration
 import net.woggioni.rbcs.server.configuration.Parser
 import net.woggioni.rbcs.server.memcache.MemcacheCacheConfiguration
 import net.woggioni.rbcs.server.redis.RedisCacheConfiguration
+import net.woggioni.rbcs.server.s3.S3CacheConfiguration
 
 object GraalNativeImageConfiguration {
     @JvmStatic
@@ -113,6 +114,22 @@ object GraalNativeImageConfiguration {
                 "MD5",
                 null,
                 1,
+            ),
+            // Exercised for real like the other backends: it takes a Garage instance on 127.0.0.1:3900
+            // with region "garage", a "rbcs" bucket and a key with the credentials below, for example created with
+            // `garage bucket create rbcs`, `garage key import --yes -n rbcs <access key> <secret key>` and
+            // `garage bucket allow --read --write --owner rbcs --key rbcs`
+            S3CacheConfiguration(
+                endpoint = URI.create("http://127.0.0.1:3900"),
+                bucket = "rbcs",
+                region = "garage",
+                accessKey = "GKb29ef390e42bff887eb020ee",
+                secretKey = "8e444eafa50f99ca457fe92b45ed56362b9b95f8d4ff3e237154af7244815631",
+                maxAge = Duration.ofSeconds(3600),
+                keyPrefix = "someCustomPrefix",
+                digestAlgorithm = "MD5",
+                compressionEnabled = false,
+                compressionLevel = 1,
             )
         )
 

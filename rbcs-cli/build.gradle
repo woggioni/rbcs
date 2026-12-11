@@ -50,6 +50,7 @@ dependencies {
     configureNativeImageImplementation project
     configureNativeImageImplementation project(':rbcs-server-memcache')
     configureNativeImageImplementation project(':rbcs-server-redis')
+    configureNativeImageImplementation project(':rbcs-server-s3')
 //    configureNativeImageImplementation project(':rbcs-server-otel')
 
     implementation catalog.jwo
@@ -62,6 +63,7 @@ dependencies {
     runtimeOnly catalog.logback.classic
     nativeImage project(':rbcs-server-memcache')
     nativeImage project(':rbcs-server-redis')
+    nativeImage project(':rbcs-server-s3')
 
 }
 
@@ -140,6 +142,7 @@ Provider<JlinkTask> jlinkTaskProvider = tasks.named(JlinkPlugin.JLINK_TASK_NAME,
     additionalModules = [
         'net.woggioni.rbcs.server.memcache',
         'net.woggioni.rbcs.server.redis',
+        'net.woggioni.rbcs.server.s3',
         'ch.qos.logback.classic',
         'jdk.crypto.ec',
 //        'io.opentelemetry.api',

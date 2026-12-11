@@ -11,6 +11,10 @@ The `memcache` image is similar to the `vanilla` image, except that it also cont
 the `rbcs-server-memcache` plugin in the `plugins` folder, use this image if you don't want to use the `native`
 image and want to use memcache as the cache backend
 
+The `s3` image is similar to the `vanilla` image, except that it also contains
+the `rbcs-server-s3` plugin in the `plugins` folder, use this image if you don't want to use the `native`
+image and want to use an S3 bucket as the cache backend
+
 The `native` image contains a native, statically-linked executable created with GraalVM Native Image
 that has no userspace dependencies. It also embeds the memcache plugin inside the executable.
 Use this image for maximum efficiency and minimal memory footprint. 

@@ -59,6 +59,26 @@ A simple storage backend that uses an hash map to store data in memory
 - `enable-compression` (default: true): Enable deflate compression
 - `compression-level` (default: -1): Compression level (-1 to 9)
 
+##### S3 Cache
+
+A storage backend that stores entries as objects in an S3 bucket, it works with AWS S3 and with S3 compatible
+services like Garage and MinIO. It is shipped as a plugin, so it has to be installed separately
+when running the jar version of RBCS
+
+**Attributes:**
+- `bucket` (required): Name of the bucket holding the cache entries
+- `region` (default: `us-east-1`): Region of the bucket
+- `endpoint` (optional): Base URL of the S3 endpoint. Leave it unset for AWS S3, set it to point
+  to an S3 compatible service
+- `access-key`, `secret-key` (required): Credentials of a key that can read, write and delete objects in the bucket,
+  they support interpolation so that they can be read from the environment
+- `key-prefix` (optional): Prefix prepended to all the object keys, useful when the bucket is shared with other applications
+- `digest` (default: none): Hashing algorithm for the key, when set the hexadecimal digest of the key is used as object key
+- `max-age` (default: P1D): Entries older than this are reported as missing and deleted when read.
+  Add a lifecycle rule to the bucket to purge entries that are never read
+- `enable-compression` (default: true): Enable deflate compression
+- `compression-level` (default: -1): Compression level (-1 to 9)
+
 ##### FileSystem Cache
 
 A storage backend that stores data in a folder on the disk
@@ -167,6 +187,13 @@ Configures TLS encryption.
   <cache xs:type="rbcs-memcache:memcacheCacheType" max-age="P7D" digest="MD5">
     <server host="127.0.0.1" port="11211" max-connections="256"/>
   </cache>
+  -->
+
+  <!-- uncomment this to use an S3 bucket as the storage backend, also make sure you have
+       the s3 plugin installed in the `plugins` directory if you are running
+       the jar version of RBCS
+  <cache xs:type="rbcs-s3:s3CacheType" bucket="my-build-cache" region="eu-central-1"
+         access-key="${env:AWS_ACCESS_KEY_ID}" secret-key="${env:AWS_SECRET_ACCESS_KEY}"/>
   -->
 
   <authorization>

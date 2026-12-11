@@ -30,6 +30,7 @@ dependencies {
 
     testRuntimeOnly project(":rbcs-server-memcache")
     testRuntimeOnly project(":rbcs-server-redis")
+    testRuntimeOnly project(":rbcs-server-s3")
 }
 
 test {

@@ -7,7 +7,7 @@ It serves as a remote build cache for Gradle and Maven. Java is used for the pub
 (with Lombok); Kotlin is used for all implementation modules. All modules use JPMS
 (`module-info.java`). The project is built on Netty with Java 25.
 
-**Modules:** `rbcs-api`, `rbcs-common`, `rbcs-server`, `rbcs-server-memcache`, `rbcs-client`,
+**Modules:** `rbcs-api`, `rbcs-common`, `rbcs-server`, `rbcs-server-memcache`, `rbcs-server-s3`, `rbcs-client`,
 `rbcs-cli`, `rbcs-servlet`, `docker`
 
 ## Build Commands
@@ -154,6 +154,7 @@ rbcs-api        → (standalone, Lombok, Netty types)
 rbcs-common     → Netty, Kotlin stdlib
 rbcs-server     → rbcs-api, rbcs-common
 rbcs-server-memcache → rbcs-api, rbcs-common
+rbcs-server-s3  → rbcs-api, rbcs-common
 rbcs-client     → rbcs-api, rbcs-common
 rbcs-cli        → rbcs-client, rbcs-server (Picocli for CLI)
 rbcs-servlet    → rbcs-api, rbcs-common (Jakarta Servlet/CDI)
@@ -164,7 +165,9 @@ docker          → rbcs-cli, rbcs-server-memcache
 
 Cache backends use the `ServiceLoader` pattern via JPMS `provides`/`uses` directives.
 To add a new cache provider, implement `CacheProvider<T extends Configuration.Cache>` and
-register it in your module's `module-info.java`.
+register it in your module's `module-info.java`. Register it a second time in
+`src/main/resources/META-INF/services/net.woggioni.rbcs.api.CacheProvider` too, that's the
+entry the test JVMs see because they put every module on the class path.
 
 ## Configuration
 

@@ -24,6 +24,8 @@ class ConfigurationTest {
             "classpath:net/woggioni/rbcs/server/test/valid/rbcs-memcached-tls.xml",
             "classpath:net/woggioni/rbcs/server/test/valid/rbcs-redis.xml",
             "classpath:net/woggioni/rbcs/server/test/valid/rbcs-redis-tls.xml",
+            "classpath:net/woggioni/rbcs/server/test/valid/rbcs-s3.xml",
+            "classpath:net/woggioni/rbcs/server/test/valid/rbcs-s3-defaults.xml",
         ]
     )
     @ParameterizedTest

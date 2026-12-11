@@ -199,6 +199,8 @@ are available [here](doc/server_configuration.md).
 ### Plugins
 If you want to use memcache as a storage backend you'll also need to download [the memcache plugin](https://gitea.woggioni.net/woggioni/-/packages/maven/net.woggioni:rbcs-server-memcache/)
 
+If you want to use S3 as a storage backend you'll also need to download [the s3 plugin](https://gitea.woggioni.net/woggioni/-/packages/maven/net.woggioni:rbcs-server-s3/)
+
 Plugins need to be stored in a folder named `plugins` in the located server's working directory
 (the directory where the server process is started). They are shipped as TAR archives, so you need to extract
 the content of the archive into the `plugins` directory for the server to pick them up.
