@@ -99,17 +99,19 @@ class RetryTest {
                 executor.submit {
                     val n = random.nextInt(0, Integer.MAX_VALUE)
                     log.debug("Got new number: {}", n)
+                    // Record the attempt before completing: the retry chain runs synchronously
+                    // inside complete() and can wake up the asserting thread
                     if(n % 3 == 0) {
                         val ex = IllegalStateException("Value $n can be divided by 3")
-                        result.completeExceptionally(ex)
                         attempts += now to OperationOutcome.Failure(ex)
+                        result.completeExceptionally(ex)
                     } else if(n % 7 == 0) {
                         val ex = RuntimeException("Value $n can be divided by 7")
-                        result.completeExceptionally(ex)
                         attempts += now to OperationOutcome.Failure(ex)
+                        result.completeExceptionally(ex)
                     } else {
-                        result.complete(n)
                         attempts += now to OperationOutcome.Success(n)
+                        result.complete(n)
                     }
                 }
                 result
