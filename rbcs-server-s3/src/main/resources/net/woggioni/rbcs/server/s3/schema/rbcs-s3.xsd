@@ -80,6 +80,22 @@
                         </xs:documentation>
                     </xs:annotation>
                 </xs:attribute>
+                <xs:attribute name="max-connections" type="xs:positiveInteger" default="16">
+                    <xs:annotation>
+                        <xs:documentation>
+                            Size of the pool of connections to the S3 endpoint, each request holds a connection
+                            for its whole duration
+                        </xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <!-- No default here for the same reason as max-age -->
+                <xs:attribute name="connection-timeout" type="xs:duration">
+                    <xs:annotation>
+                        <xs:documentation>
+                            Time after which connecting to the S3 endpoint fails. Defaults to PT10S
+                        </xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
             </xs:extension>
         </xs:complexContent>
     </xs:complexType>

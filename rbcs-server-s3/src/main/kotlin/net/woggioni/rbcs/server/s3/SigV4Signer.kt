@@ -1,6 +1,5 @@
 package net.woggioni.rbcs.server.s3
 
-import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.HexFormat
@@ -18,17 +17,17 @@ internal class SigV4Signer(
 ) {
 
     /**
+     * @param path the request target as it goes on the wire
      * @param headers the headers taking part in the signature, with lower case names.
      * `host`, `x-amz-date` and `x-amz-content-sha256` are mandatory
      */
-    fun authorizationHeader(method: String, uri: URI, headers: Map<String, String>): String {
-        require(uri.rawQuery == null) { "Query strings are not supported" }
+    fun authorizationHeader(method: String, path: String, headers: Map<String, String>): String {
         val amzDate = headers.getValue("x-amz-date")
         val dateStamp = amzDate.substring(0, 8)
         val signedHeaders = headers.keys.sorted()
         val canonicalRequest = buildString {
             append(method).append('\n')
-            append(uri.rawPath).append('\n')
+            append(path).append('\n')
             append('\n')
             signedHeaders.forEach {
                 append(it).append(':').append(headers.getValue(it).trim()).append('\n')

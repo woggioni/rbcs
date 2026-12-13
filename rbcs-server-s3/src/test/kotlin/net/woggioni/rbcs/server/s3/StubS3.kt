@@ -14,7 +14,9 @@ import io.netty.channel.nio.NioIoHandler
 import io.netty.channel.socket.ServerSocketChannel
 import io.netty.channel.socket.nio.NioServerSocketChannel
 import io.netty.handler.codec.http.DefaultFullHttpResponse
+import io.netty.handler.codec.http.DefaultHttpResponse
 import io.netty.handler.codec.http.FullHttpRequest
+import io.netty.handler.codec.http.HttpHeaderNames
 import io.netty.handler.codec.http.HttpObjectAggregator
 import io.netty.handler.codec.http.HttpResponseStatus
 import io.netty.handler.codec.http.HttpServerCodec
@@ -25,6 +27,7 @@ import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import net.woggioni.rbcs.server.s3.client.S3Client
 
 /**
  * In memory S3 endpoint, it verifies the signature and the payload hash of every request
@@ -47,6 +50,10 @@ class StubS3(
     /** When set, requests are answered only once the latch has been opened */
     @Volatile
     var gate: CountDownLatch? = null
+
+    /** When set, the next response is cut short and the connection is dropped, like a crashing endpoint would */
+    @Volatile
+    var truncateNextResponse = false
 
     val endpoint: URI
 
@@ -82,6 +89,16 @@ class StubS3(
             val authorization = headers["authorization"]
             // Blocks the event loop of the stub, it is enough to keep the client waiting
             gate?.await()
+            if (truncateNextResponse) {
+                truncateNextResponse = false
+                ctx.write(DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK).also {
+                    it.headers().set(HttpHeaderNames.CONTENT_LENGTH, 1000)
+                })
+                ctx.write(Unpooled.wrappedBuffer(ByteArray(10)))
+                ctx.flush()
+                ctx.close()
+                return
+            }
             when {
                 authorization == null || !verifySignature(method, path, headers, authorization) -> {
                     error(ctx, HttpResponseStatus.FORBIDDEN, "SignatureDoesNotMatch")
@@ -127,7 +144,7 @@ class StubS3(
             ?: return false
         val signed = sortedMapOf<String, String>()
         signedHeaders.forEach { name -> signed[name] = headers[name] ?: return false }
-        return SigV4Signer(accessKey, secretKey, region).authorizationHeader(method, URI.create(path), signed) == authorization
+        return SigV4Signer(accessKey, secretKey, region).authorizationHeader(method, path, signed) == authorization
     }
 
     private fun error(ctx: ChannelHandlerContext, status: HttpResponseStatus, code: String) {

@@ -1,6 +1,5 @@
 package net.woggioni.rbcs.server.s3
 
-import java.net.URI
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.Test
 
@@ -12,7 +11,7 @@ class SigV4SignerTest {
         val signer = SigV4Signer("AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "us-east-1")
         val result = signer.authorizationHeader(
             "GET",
-            URI.create("https://examplebucket.s3.amazonaws.com/test.txt"),
+            "/test.txt",
             mapOf(
                 "host" to "examplebucket.s3.amazonaws.com",
                 "range" to "bytes=0-9",

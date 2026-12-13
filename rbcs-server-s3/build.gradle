@@ -27,8 +27,8 @@ dependencies {
     implementation catalog.netty.common
     implementation catalog.netty.buffer
     implementation catalog.netty.transport
-
-    testImplementation catalog.netty.codec.http
+    implementation catalog.netty.codec.http
+    implementation catalog.netty.handler
 
     testRuntimeOnly catalog.logback.classic
 }

@@ -36,6 +36,9 @@ class S3CacheProvider : CacheProvider<S3CacheConfiguration> {
             el.renderAttribute("digest"),
             el.renderAttribute("enable-compression")?.let(String::toBoolean) ?: true,
             el.renderAttribute("compression-level")?.let(Integer::decode) ?: -1,
+            el.renderAttribute("max-connections")?.let(Integer::parseInt) ?: S3CacheConfiguration.DEFAULT_MAX_CONNECTIONS,
+            el.renderAttribute("connection-timeout")?.let(Duration::parse)?.let(Duration::toMillis)?.let(Long::toInt)
+                ?: S3CacheConfiguration.DEFAULT_CONNECTION_TIMEOUT_MILLIS,
         )
     }
 
@@ -60,6 +63,8 @@ class S3CacheProvider : CacheProvider<S3CacheConfiguration> {
             attr("max-age", maxAge.toString())
             attr("enable-compression", compressionEnabled.toString())
             attr("compression-level", compressionLevel.toString())
+            attr("max-connections", maxConnections.toString())
+            attr("connection-timeout", Duration.ofMillis(connectionTimeoutMillis.toLong()).toString())
         }
         result
     }

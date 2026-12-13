@@ -59,6 +59,17 @@ A simple storage backend that uses an hash map to store data in memory
 - `enable-compression` (default: true): Enable deflate compression
 - `compression-level` (default: -1): Compression level (-1 to 9)
 
+##### FileSystem Cache
+
+A storage backend that stores data in a folder on the disk
+
+**Attributes:**
+- `path`: Storage directory path
+- `max-age` (default: P1D): Cache entry lifetime
+- `digest` (default: MD5): Key hashing algorithm
+- `enable-compression` (default: true): Enable deflate compression
+- `compression-level` (default: -1): Compression level
+
 ##### S3 Cache
 
 A storage backend that stores entries as objects in an S3 bucket, it works with AWS S3 and with S3 compatible
@@ -78,17 +89,9 @@ when running the jar version of RBCS
   Add a lifecycle rule to the bucket to purge entries that are never read
 - `enable-compression` (default: true): Enable deflate compression
 - `compression-level` (default: -1): Compression level (-1 to 9)
-
-##### FileSystem Cache
-
-A storage backend that stores data in a folder on the disk
-
-**Attributes:**
-- `path`: Storage directory path
-- `max-age` (default: P1D): Cache entry lifetime
-- `digest` (default: MD5): Key hashing algorithm
-- `enable-compression` (default: true): Enable deflate compression
-- `compression-level` (default: -1): Compression level
+- `max-connections` (default: 16): Size of the pool of connections to the S3 endpoint, each request holds a
+  connection for its whole duration
+- `connection-timeout` (default: PT10S): Time after which connecting to the S3 endpoint fails
 
 #### `<authorization>`
 Configures user and group-based access control.

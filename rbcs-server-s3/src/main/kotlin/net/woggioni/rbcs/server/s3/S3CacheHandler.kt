@@ -1,15 +1,11 @@
 package net.woggioni.rbcs.server.s3
 
-import io.netty.buffer.ByteBuf
-import io.netty.channel.ChannelHandlerContext
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.io.InputStream
 import java.io.ObjectInputStream
 import java.io.ObjectOutputStream
 import java.io.OutputStream
-import java.net.http.HttpResponse
 import java.nio.ByteBuffer
 import java.nio.channels.Channels
 import java.nio.channels.FileChannel
@@ -20,9 +16,22 @@ import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
 import java.util.HexFormat
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.Deflater
 import java.util.zip.DeflaterOutputStream
-import java.util.zip.InflaterInputStream
+import java.util.zip.InflaterOutputStream
+import io.netty.buffer.ByteBuf
+import io.netty.channel.Channel
+import io.netty.channel.ChannelHandlerContext
+import io.netty.handler.codec.http.HttpContent
+import io.netty.handler.codec.http.HttpHeaderNames
+import io.netty.handler.codec.http.HttpMethod
+import io.netty.handler.codec.http.HttpObject
+import io.netty.handler.codec.http.HttpResponse
+import io.netty.handler.codec.http.HttpResponseStatus
+import io.netty.handler.codec.http.LastHttpContent
+import io.netty.handler.stream.ChunkedNioFile
+import io.netty.util.ReferenceCountUtil
 import net.woggioni.rbcs.api.CacheHandler
 import net.woggioni.rbcs.api.CacheValueMetadata
 import net.woggioni.rbcs.api.exception.CacheException
@@ -34,13 +43,16 @@ import net.woggioni.rbcs.api.message.CacheMessage.CachePutResponse
 import net.woggioni.rbcs.api.message.CacheMessage.CacheValueFoundResponse
 import net.woggioni.rbcs.api.message.CacheMessage.CacheValueNotFoundResponse
 import net.woggioni.rbcs.api.message.CacheMessage.LastCacheContent
+import net.woggioni.rbcs.common.ByteBufOutputStream
 import net.woggioni.rbcs.common.RBCS.processCacheKey
 import net.woggioni.rbcs.common.createLogger
 import net.woggioni.rbcs.common.debug
+import net.woggioni.rbcs.common.extractChunk
+import net.woggioni.rbcs.common.warn
+import net.woggioni.rbcs.server.s3.client.S3Client
+import net.woggioni.rbcs.server.s3.client.S3ResponseHandler
+import net.woggioni.rbcs.server.s3.client.send
 
-/**
- * S3 exchanges are blocking and run on a virtual thread per request, the handler itself lives on the event loop
- */
 class S3CacheHandler(
     private val client: S3Client,
     private val keyPrefix: String?,
@@ -54,64 +66,104 @@ class S3CacheHandler(
         private val log = createLogger<S3CacheHandler>()
 
         private const val MAX_METADATA_SIZE = 0x10000
+        private const val ERROR_BODY_LIMIT = 1024
     }
 
-    private interface InProgressRequest {
-        /** Called when the request has to be abandoned, it has to unblock the thread waiting on S3 */
-        fun cancel()
-    }
-
-    private abstract inner class S3Request(val ctx: ChannelHandlerContext) : InProgressRequest {
+    /**
+     * A single exchange with S3. Its events can come from the event loop of the pooled connection,
+     * which isn't necessarily the one of the client
+     */
+    private abstract inner class InProgressRequest(val ctx: ChannelHandlerContext) : S3ResponseHandler {
         @Volatile
-        private var worker: Thread? = null
+        var s3Channel: Channel? = null
+        protected var status: HttpResponseStatus? = null
+        protected var finished = false
         protected var responseStarted = false
+        protected val error = ByteArrayOutputStream()
 
-        /** Runs [block] on a virtual thread and funnels its failures to the client */
-        protected fun startWorker(key: String, block: () -> Unit) {
-            val thread = Thread.ofVirtual().name("rbcs-s3-request").unstarted {
-                try {
-                    block()
-                } catch (_: InterruptedException) {
-                    // The request was cancelled
-                } catch (ex: IOException) {
-                    fail(CacheException("S3 request for key $key failed", ex))
-                } catch (ex: Throwable) {
-                    fail(ex)
-                } finally {
-                    clear()
-                }
+        /** Releases what the request is holding, besides its connection to S3 */
+        protected abstract fun release()
+
+        protected fun detach() {
+            synchronized(requestLock) {
+                if (inProgressRequest === this) inProgressRequest = null
             }
-            worker = thread
-            thread.start()
         }
 
-        protected abstract fun abandon()
+        fun cancel() {
+            s3Channel?.close()
+            release()
+        }
 
-        protected fun fail(ex: Throwable) {
-            if (isDisconnected()) {
-                log.debug(ctx) {
-                    "Discarding failure of ${ex.javaClass.name} because the client is disconnecting: ${ex.message}"
+        /** Acquires a connection and writes the request to it, unless the request is already over */
+        protected fun exchange(write: (Channel) -> Unit) {
+            client.send(this).whenComplete { channel, ex ->
+                synchronized(requestLock) {
+                    if (ex != null) {
+                        exceptionCaught(ex)
+                    } else if (finished || disconnected) {
+                        channel.close()
+                    } else {
+                        s3Channel = channel
+                        if (!ctx.channel().isWritable) channel.config().isAutoRead = false
+                        try {
+                            write(channel)
+                        } catch (ioEx: IOException) {
+                            exceptionCaught(ioEx)
+                        }
+                    }
                 }
-            } else if (responseStarted) {
-                // The response headers are already gone, the best that can be done is cutting the response short
+            }
+        }
+
+        /**
+         * Pauses or resumes the reading of the response. It runs on the event loop of the connection, so that
+         * it can't land after the connection went back to the pool with its reading restored
+         */
+        fun setReadingEnabled(enabled: Boolean) {
+            val channel = synchronized(requestLock) {
+                if (finished) null else s3Channel
+            } ?: return
+            channel.eventLoop().execute {
+                synchronized(requestLock) {
+                    if (!finished) channel.config().isAutoRead = enabled
+                }
+            }
+        }
+
+        /** Forwards the failure to the client, or cuts the response short when its head is already gone */
+        protected fun fail(ex: Throwable) {
+            if (responseStarted) {
                 log.debug(ctx) {
                     "Closing the connection because the S3 exchange failed: ${ex.message}"
                 }
+                release()
+                detach()
                 ctx.close()
             } else {
                 this@S3CacheHandler.exceptionCaught(ctx, ex)
             }
         }
 
-        private fun clear() {
-            synchronized(requestLock) {
-                if (inProgressRequest === this) inProgressRequest = null
-            }
+        /** Keeps the beginning of an error response, to tell the client what went wrong */
+        protected fun collectError(buf: ByteBuf) {
+            val length = minOf(buf.readableBytes(), ERROR_BODY_LIMIT - error.size())
+            if (length > 0) buf.readBytes(error, length)
         }
 
-        override fun cancel() {
-            abandon()
-            worker?.takeUnless { it === Thread.currentThread() }?.interrupt()
+        protected fun isSuccess() = status?.code() in 200..299
+
+        override fun exceptionCaught(ex: Throwable) {
+            synchronized(requestLock) {
+                if (finished || disconnected) return
+                finished = true
+                try {
+                    fail(ex)
+                } finally {
+                    release()
+                    detach()
+                }
+            }
         }
     }
 
@@ -119,128 +171,238 @@ class S3CacheHandler(
         val key: String,
         val objectKey: String,
         ctx: ChannelHandlerContext,
-    ) : S3Request(ctx) {
-        @Volatile
-        private var body: InputStream? = null
+    ) : InProgressRequest(ctx) {
+        /** Decompressed payload waiting to be sent to the client */
+        private val pending = ctx.alloc().compositeBuffer()
+        private val decompressor: OutputStream = ByteBufOutputStream(pending).let {
+            if (compressionEnabled) InflaterOutputStream(it) else it
+        }
+        private val header = ByteArrayOutputStream()
+        private var metadata: CacheValueMetadata? = null
 
-        fun start() = startWorker(key) {
-            val response = client.get(objectKey)
-            if (response == null) {
-                log.debug(ctx) {
-                    "Cache miss for key $key on S3"
-                }
-                sendMessageAndFlush(ctx, CacheValueNotFoundResponse(key))
-            } else {
-                try {
-                    send(response)
-                } finally {
-                    response.body().close()
-                }
+        fun start() = exchange { channel ->
+            channel.send(client.buildRequest(HttpMethod.GET, objectKey, SigV4Signer.EMPTY_SHA256)) { ex ->
+                exceptionCaught(ex)
             }
         }
 
-        private fun send(response: HttpResponse<InputStream>) {
+        override fun responseReceived(response: HttpObject) {
             synchronized(requestLock) {
-                if (disconnected) return
-                body = response.body()
+                if (finished || disconnected) {
+                    ReferenceCountUtil.release(response)
+                    return
+                }
+                if (response is HttpResponse) receiveHead(response)
+                if (response is HttpContent) receiveContent(response)
             }
-            if (isExpired(response)) {
+        }
+
+        private fun receiveHead(head: HttpResponse) {
+            status = head.status()
+            val expires = head.headers()[S3Client.EXPIRES_METADATA]
+            if (status == HttpResponseStatus.OK && expires != null && Instant.now().isAfter(Instant.parse(expires))) {
                 log.debug(ctx) {
                     "Discarding expired entry $key from S3"
                 }
-                runCatching { client.delete(objectKey) }.onFailure { ex ->
-                    log.debug(ctx) {
-                        "Failed to delete expired entry $key from S3: ${ex.message}"
-                    }
-                }
+                finished = true
+                release()
+                detach()
                 sendMessageAndFlush(ctx, CacheValueNotFoundResponse(key))
+                delete(key, objectKey)
+                // The body isn't worth downloading, closing the connection ends the exchange
+                s3Channel?.close()
+            }
+        }
+
+        private fun receiveContent(content: HttpContent) {
+            if (finished) {
+                content.release()
                 return
             }
-            val source = if (compressionEnabled) InflaterInputStream(response.body()) else response.body()
-            val metadata = readMetadata(source)
-            responseStarted = true
-            sendMessageAndFlush(ctx, CacheValueFoundResponse(key, metadata))
-            while (true) {
-                val buf = ctx.alloc().heapBuffer(chunkSize)
-                val read = try {
-                    buf.writeBytes(source, chunkSize)
-                } catch (ex: IOException) {
-                    buf.release()
-                    throw ex
+            try {
+                val buf = content.content()
+                when (status) {
+                    HttpResponseStatus.NOT_FOUND -> buf.skipBytes(buf.readableBytes())
+                    HttpResponseStatus.OK -> receiveBody(buf)
+                    else -> collectError(buf)
                 }
-                sendMessageAndFlush(ctx, if (read < 0) LastCacheContent(buf) else CacheContent(buf))
-                if (read < 0) break
+            } finally {
+                content.release()
+            }
+            if (!finished && content is LastHttpContent) complete()
+        }
+
+        private fun receiveBody(buf: ByteBuf) {
+            if (metadata == null) {
+                val bytes = ByteArray(buf.readableBytes())
+                buf.readBytes(bytes)
+                header.write(bytes)
+                parseHeader()
+            } else {
+                buf.readBytes(decompressor, buf.readableBytes())
+                flush(false)
             }
         }
 
-        private fun isExpired(response: HttpResponse<InputStream>) =
-            response.headers().firstValue(S3Client.EXPIRES_METADATA).orElse(null)
-                ?.let(Instant::parse)
-                ?.let(Instant.now()::isAfter) ?: false
-
-        /**
-         * The body starts with the length of the serialized metadata, the payload follows,
-         * compression applies to the whole of it
-         */
-        private fun readMetadata(source: InputStream): CacheValueMetadata {
-            val size = source.readNBytes(Int.SIZE_BYTES)
-            val metadataSize = if (size.size == Int.SIZE_BYTES) ByteBuffer.wrap(size).int else -1
-            if (metadataSize !in 1..MAX_METADATA_SIZE) throw CacheException("Corrupt entry $key in S3: invalid metadata header")
-            val bytes = source.readNBytes(metadataSize)
-            if (bytes.size < metadataSize) throw CacheException("Corrupt entry $key in S3: truncated metadata")
-            return ObjectInputStream(ByteArrayInputStream(bytes)).use { it.readObject() as CacheValueMetadata }
+        /** The object starts with the length of the serialized metadata, the payload follows */
+        private fun parseHeader() {
+            val bytes = header.toByteArray()
+            if (bytes.size < Int.SIZE_BYTES) return
+            val metadataSize = ByteBuffer.wrap(bytes).int
+            if (metadataSize !in 1..MAX_METADATA_SIZE) {
+                discard("invalid metadata header")
+                return
+            }
+            if (bytes.size < Int.SIZE_BYTES + metadataSize) return
+            val parsed = try {
+                ObjectInputStream(ByteArrayInputStream(bytes, Int.SIZE_BYTES, metadataSize)).readObject() as CacheValueMetadata
+            } catch (ex: Exception) {
+                discard("unreadable metadata")
+                return
+            }
+            metadata = parsed
+            responseStarted = true
+            sendMessageAndFlush(ctx, CacheValueFoundResponse(key, parsed))
+            decompressor.write(bytes, Int.SIZE_BYTES + metadataSize, bytes.size - Int.SIZE_BYTES - metadataSize)
+            flush(false)
         }
 
-        override fun abandon() {
-            body?.close()
+        private fun flush(last: Boolean) {
+            if (!last && pending.readableBytes() < chunkSize) return
+            val toSend = extractChunk(pending, ctx.alloc())
+            sendMessageAndFlush(ctx, if (last) LastCacheContent(toSend) else CacheContent(toSend))
+        }
+
+        private fun complete() {
+            finished = true
+            try {
+                when (status) {
+                    HttpResponseStatus.NOT_FOUND -> {
+                        log.debug(ctx) {
+                            "Cache miss for key $key on S3"
+                        }
+                        sendMessageAndFlush(ctx, CacheValueNotFoundResponse(key))
+                    }
+
+                    HttpResponseStatus.OK -> {
+                        if (metadata == null) {
+                            discard("the object carries no metadata")
+                        } else {
+                            // Closing the decompressor releases the buffer, hence the extra retain
+                            pending.retain()
+                            decompressor.close()
+                            flush(true)
+                            pending.release()
+                        }
+                    }
+
+                    else -> fail(CacheException("S3 rejected GET of object '$objectKey' with status $status: $error"))
+                }
+            } finally {
+                release()
+                detach()
+            }
+        }
+
+        /** A damaged entry counts as a miss, the client will simply store it again */
+        private fun discard(reason: String) {
+            log.warn(ctx) {
+                "Discarding entry $key from S3: $reason"
+            }
+            finished = true
+            release()
+            detach()
+            sendMessageAndFlush(ctx, CacheValueNotFoundResponse(key))
+            // Nothing else is worth reading, closing the connection ends the exchange
+            s3Channel?.close()
+        }
+
+        override fun release() {
+            if (pending.refCnt() > 0) {
+                try {
+                    decompressor.close()
+                } catch (_: IOException) {
+                }
+            }
         }
     }
 
     private inner class InProgressPutRequest(
         val key: String,
+        val objectKey: String,
         ctx: ChannelHandlerContext,
         metadata: CacheValueMetadata,
-    ) : S3Request(ctx) {
+    ) : InProgressRequest(ctx) {
         private val path = Files.createTempFile("rbcs-server-s3", ".tmp")
+        private val fileChannel = FileChannel.open(path, StandardOpenOption.READ, StandardOpenOption.WRITE)
         private val digest = MessageDigest.getInstance("SHA-256")
-        private val channel = FileChannel.open(path, StandardOpenOption.READ, StandardOpenOption.WRITE)
-        private val stream: OutputStream = Channels.newOutputStream(channel).let {
-            val hashing = DigestOutputStream(it, digest)
-            if (compressionEnabled) DeflaterOutputStream(hashing, Deflater(compressionLevel)) else hashing
-        }
+        private val hashing = DigestOutputStream(Channels.newOutputStream(fileChannel), digest)
+        private val stream: OutputStream = if (compressionEnabled) DeflaterOutputStream(hashing, Deflater(compressionLevel)) else hashing
+        private val closed = AtomicBoolean()
 
         init {
             val bytes = ByteArrayOutputStream().let { baos ->
                 ObjectOutputStream(baos).use { it.writeObject(metadata) }
                 baos.toByteArray()
             }
-            stream.write(ByteBuffer.allocate(Int.SIZE_BYTES).putInt(bytes.size).array())
-            stream.write(bytes)
+            // The metadata is stored in the clear ahead of the payload, the same layout as the redis backend
+            hashing.write(ByteBuffer.allocate(Int.SIZE_BYTES).putInt(bytes.size).array())
+            hashing.write(bytes)
         }
 
         fun write(buf: ByteBuf) = buf.readBytes(stream, buf.readableBytes())
 
-        fun upload(objectKey: String) {
-            // Only the stream is finished: closing it would delete the temporary file before it is uploaded
+        fun upload() {
+            // The upload reads from the same channel, so the stream is only finished and not closed
             (stream as? DeflaterOutputStream)?.finish()
             val payloadHash = HexFormat.of().formatHex(digest.digest())
-            startWorker(key) {
-                try {
-                    client.put(objectKey, channel, payloadHash, Instant.now().plus(maxAge))
-                    log.debug(ctx) {
-                        "Stored key $key in S3"
-                    }
-                    sendMessageAndFlush(ctx, CachePutResponse(key))
-                } finally {
-                    close()
+            val metadata = mapOf(S3Client.EXPIRES_METADATA to Instant.now().plus(maxAge).toString())
+            exchange { channel ->
+                val request = client.buildRequest(HttpMethod.PUT, objectKey, payloadHash, metadata)
+                request.headers().set(HttpHeaderNames.CONTENT_LENGTH, fileChannel.size())
+                channel.send(request, ChunkedNioFile(fileChannel, chunkSize)) { ex ->
+                    exceptionCaught(ex)
                 }
             }
         }
 
-        override fun abandon() = close()
+        override fun responseReceived(response: HttpObject) {
+            synchronized(requestLock) {
+                if (finished || disconnected) {
+                    ReferenceCountUtil.release(response)
+                    return
+                }
+                if (response is HttpResponse) status = response.status()
+                if (response is HttpContent) {
+                    try {
+                        if (!isSuccess()) collectError(response.content())
+                    } finally {
+                        response.release()
+                    }
+                }
+                if (response is LastHttpContent) complete()
+            }
+        }
 
-        private fun close() {
-            synchronized(stream) {
+        private fun complete() {
+            finished = true
+            try {
+                if (!isSuccess()) {
+                    fail(CacheException("S3 rejected PUT of object '$objectKey' with status $status: $error"))
+                } else {
+                    log.debug(ctx) {
+                        "Stored key $key in S3"
+                    }
+                    sendMessageAndFlush(ctx, CachePutResponse(key))
+                }
+            } finally {
+                release()
+                detach()
+            }
+        }
+
+        override fun release() {
+            if (closed.compareAndSet(false, true)) {
                 try {
                     stream.close()
                 } catch (_: IOException) {
@@ -254,7 +416,9 @@ class S3CacheHandler(
     }
 
     private val requestLock = Any()
+    @Volatile
     private var disconnected = false
+    @Volatile
     private var inProgressRequest: InProgressRequest? = null
 
     override fun channelRead0(ctx: ChannelHandlerContext, msg: CacheMessage) {
@@ -272,17 +436,17 @@ class S3CacheHandler(
             "Fetching ${msg.key} from S3"
         }
         val request = InProgressGetRequest(msg.key, objectKey(msg.key), ctx)
-        if (track(request)) request.start()
+        if (track(request)) request.start() else request.cancel()
     }
 
     private fun handlePutRequest(ctx: ChannelHandlerContext, msg: CachePutRequest) {
-        val request = InProgressPutRequest(msg.key, ctx, msg.metadata)
+        val request = InProgressPutRequest(msg.key, objectKey(msg.key), ctx, msg.metadata)
         if (!track(request)) request.cancel()
     }
 
     private fun handleCacheContent(msg: CacheContent) {
         synchronized(requestLock) {
-            (inProgressRequest as? InProgressPutRequest)
+            if (disconnected) null else inProgressRequest as? InProgressPutRequest
         }?.write(msg.content())
     }
 
@@ -291,7 +455,7 @@ class S3CacheHandler(
             if (disconnected) null else inProgressRequest as? InProgressPutRequest
         } ?: return
         request.write(msg.content())
-        request.upload(objectKey(request.key))
+        request.upload()
     }
 
     private fun objectKey(key: String): String {
@@ -299,7 +463,7 @@ class S3CacheHandler(
         return keyPrefix?.let { "$it/$cacheKey" } ?: cacheKey
     }
 
-    private fun track(request: InProgressRequest): Boolean = synchronized(requestLock) {
+    private fun track(request: InProgressRequest) = synchronized(requestLock) {
         if (disconnected) {
             false
         } else {
@@ -308,7 +472,28 @@ class S3CacheHandler(
         }
     }
 
-    private fun isDisconnected() = synchronized(requestLock) { disconnected }
+    /** Best effort removal of an expired entry, unread expired entries are left to a lifecycle rule of the bucket */
+    private fun delete(key: String, objectKey: String) {
+        val responseHandler = object : S3ResponseHandler {
+            override fun responseReceived(response: HttpObject) {
+                ReferenceCountUtil.release(response)
+            }
+
+            override fun exceptionCaught(ex: Throwable) {
+                log.debug {
+                    "Failed to delete expired entry $key from S3: ${ex.message}"
+                }
+            }
+        }
+        client.send(responseHandler).whenComplete { channel, ex ->
+            if (ex != null) {
+                responseHandler.exceptionCaught(ex)
+            } else {
+                val request = client.buildRequest(HttpMethod.DELETE, objectKey, SigV4Signer.EMPTY_SHA256)
+                channel.send(request) { ex -> responseHandler.exceptionCaught(ex) }
+            }
+        }
+    }
 
     private fun rollbackRequest(disconnect: Boolean = false) {
         val request = synchronized(requestLock) {
@@ -321,6 +506,12 @@ class S3CacheHandler(
     override fun channelInactive(ctx: ChannelHandlerContext) {
         rollbackRequest(true)
         super.channelInactive(ctx)
+    }
+
+    override fun channelWritabilityChanged(ctx: ChannelHandlerContext) {
+        // S3 has to stop pushing data while it would only pile up in the outbound buffer of a slow client
+        inProgressRequest?.setReadingEnabled(ctx.channel().isWritable)
+        super.channelWritabilityChanged(ctx)
     }
 
     override fun exceptionCaught(ctx: ChannelHandlerContext, cause: Throwable) {
