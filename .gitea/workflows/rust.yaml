@@ -4,6 +4,7 @@ on:
     branches:
       - 'dev'
       - 'master'
+      - 'opencode'
     tags:
       - '*'
   pull_request:
@@ -21,12 +22,20 @@ jobs:
       - name: Install Rust
         run: |
           if ! command -v cargo >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal -c rustfmt -c clippy
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          elif command -v rustup >/dev/null 2>&1; then
+            rustup component add rustfmt clippy
           fi
       - name: Format check
         working-directory: rust
         run: cargo fmt --all -- --check
+      - name: Clippy
+        working-directory: rust
+        run: cargo clippy --workspace --all-features --all-targets -- -D warnings
+      - name: Check without default features
+        working-directory: rust
+        run: cargo check --workspace --no-default-features
       - name: Test
         working-directory: rust
         run: cargo test --workspace --all-features
@@ -71,3 +80,40 @@ jobs:
             gitea.woggioni.net/woggioni/rbcs:${{ github.ref_name }}-redis
             gitea.woggioni.net/woggioni/rbcs:s3
             gitea.woggioni.net/woggioni/rbcs:${{ github.ref_name }}-s3
+            gitea.woggioni.net/woggioni/rbcs:native
+            gitea.woggioni.net/woggioni/rbcs:${{ github.ref_name }}-native
+
+  docker-dev:
+    name: Push dev Docker image
+    runs-on: hostinger
+    needs: test
+    if: github.ref == 'refs/heads/dev'
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+      - name: Login to Gitea container registry
+        uses: docker/login-action@v3
+        with:
+          registry: gitea.woggioni.net
+          username: woggioni
+          password: ${{ secrets.PUBLISHER_TOKEN }}
+      - name: Build and push rbcs dev Docker image
+        uses: docker/build-push-action@v6
+        with:
+          builder: "multiplatform-builder"
+          context: "rust"
+          build-args: |
+            VERSION=dev
+            REVISION=${{ github.sha }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          pull: true
+          tags: |
+            gitea.woggioni.net/woggioni/rbcs:dev
+            gitea.woggioni.net/woggioni/rbcs:dev-vanilla
+            gitea.woggioni.net/woggioni/rbcs:dev-full
+            gitea.woggioni.net/woggioni/rbcs:dev-memcache
+            gitea.woggioni.net/woggioni/rbcs:dev-redis
+            gitea.woggioni.net/woggioni/rbcs:dev-s3
+            gitea.woggioni.net/woggioni/rbcs:dev-native

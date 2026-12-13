@@ -244,8 +244,8 @@ docker build -t rbcs rust/
 docker run -p 8080:8080 -v $PWD/rbcs-server.toml:/etc/rbcs/rbcs-server.toml rbcs
 ```
 
-The image contains all storage backends. The `full`, `memcache`, `redis` and
-`s3` tags published by CI point to the same image.
+The image contains all storage backends. The `full`, `memcache`, `redis`, `s3`
+and `native` tags published by CI point to the same image.
 
 ## Development
 
