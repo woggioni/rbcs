@@ -2,7 +2,7 @@
 //!
 //! Cache backends implement [`CacheBackend`], which is a small asynchronous
 //! key/value interface with streaming values. Both in-process caches
-//! (in-memory, filesystem) and remote caches (Redis, memcache) implement the
+//! (in-memory, filesystem) and remote caches (Redis, memcache, S3) implement the
 //! same trait, so the HTTP layer does not know where data is stored.
 
 use std::pin::Pin;

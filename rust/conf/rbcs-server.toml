@@ -72,6 +72,22 @@ compression-level = -1
 #     { host = "127.0.0.1", port = 11211, max-connections = 4, connection-timeout = "5s" },
 # ]
 
+# S3 storage backend (AWS S3 or compatible services like Garage and MinIO).
+# [cache]
+# type = "s3"
+# bucket = "my-build-cache"
+# region = "eu-central-1"
+# # endpoint = "http://127.0.0.1:9000"
+# access-key = "${env:AWS_ACCESS_KEY_ID}"
+# secret-key = "${env:AWS_SECRET_ACCESS_KEY}"
+# # key-prefix = "rbcs"
+# # digest = "SHA-256"
+# max-age = "1d"
+# enable-compression = true
+# compression-level = -1
+# max-connections = 16
+# connection-timeout = "10s"
+
 # TLS (PEM files). Enabling client-ca-file allows client certificates;
 # require-client-certificate additionally rejects clients without one.
 # [tls]

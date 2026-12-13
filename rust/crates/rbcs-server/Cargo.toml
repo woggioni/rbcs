@@ -12,12 +12,14 @@ description = "RBCS server"
 default = []
 redis = ["dep:rbcs-server-redis"]
 memcache = ["dep:rbcs-server-memcache"]
+s3 = ["dep:rbcs-server-s3"]
 
 [dependencies]
 rbcs-api = { path = "../rbcs-api" }
 rbcs-common = { path = "../rbcs-common" }
 rbcs-server-memcache = { path = "../rbcs-server-memcache", optional = true }
 rbcs-server-redis = { path = "../rbcs-server-redis", optional = true }
+rbcs-server-s3 = { path = "../rbcs-server-s3", optional = true }
 
 async-compression.workspace = true
 async-trait.workspace = true

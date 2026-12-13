@@ -21,6 +21,7 @@ for HTTP, rustls for TLS, clap for the CLI and tracing for logging.
 | `rbcs-server` | HTTP server, authentication/RBAC, throttling, in-memory and filesystem caches |
 | `rbcs-server-redis` | Redis backend, optional (feature `redis`) |
 | `rbcs-server-memcache` | Memcached binary protocol backend, optional (feature `memcache`) |
+| `rbcs-server-s3` | S3 backend, optional (feature `s3`) |
 | `rbcs-server-otel` | OTLP span export via `tracing-opentelemetry`, optional (feature `otel`) |
 | `rbcs-client` | asynchronous client library with retry/backoff |
 | `rbcs-cli` | the `rbcs` binary |
@@ -80,7 +81,7 @@ CI enforces formatting and runs the full test suite; keep clippy warning-free.
   `#[serde(deny_unknown_fields, rename_all = "kebab-case")]`, defaults live in
   `mod defaults`, and every rule that serde cannot express goes into
   `validate()`. Add tests for new fields, including invalid values.
-- **Features**: Redis/memcache/OTel must remain optional. When adding a
+- **Features**: Redis/memcache/S3/OTel must remain optional. When adding a
   backend, implement `CacheBackend` in its own crate and extend the
   `#[cfg(feature = ...)]` arms of `cache::create_backend`.
 - **Storage format**: all backends store values through
@@ -117,9 +118,10 @@ test in `rbcs-common`.
 ```
 rbcs-api                       → (standalone)
 rbcs-common                    → rbcs-api
-rbcs-server                    → rbcs-api, rbcs-common, [rbcs-server-redis], [rbcs-server-memcache]
+rbcs-server                    → rbcs-api, rbcs-common, [rbcs-server-redis], [rbcs-server-memcache], [rbcs-server-s3]
 rbcs-server-redis              → rbcs-api, rbcs-common
 rbcs-server-memcache           → rbcs-api, rbcs-common
+rbcs-server-s3                 → rbcs-api, rbcs-common
 rbcs-server-otel               → (standalone, tracing/OTel only)
 rbcs-client                    → rbcs-api, rbcs-common
 rbcs-cli                       → all of the above
