@@ -6,6 +6,7 @@ members = [
     "crates/rbcs-server",
     "crates/rbcs-server-redis",
     "crates/rbcs-server-memcache",
+    "crates/rbcs-server-s3",
     "crates/rbcs-server-otel",
     "crates/rbcs-client",
     "crates/rbcs-cli",

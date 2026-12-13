@@ -13,7 +13,7 @@ build times for local and CI environments.
 **Key features:**
 
 - Support for both Gradle and Maven build environments
-- Pluggable storage backends: in-memory, disk-backed, Redis and memcached
+- Pluggable storage backends: in-memory, disk-backed, Redis, memcached and S3
 - Flexible authentication: HTTP basic, TLS client certificates, or a client
   certificate subject DN forwarded by a reverse proxy
 - Role-based access control and per-user/group/address quotas
@@ -103,6 +103,7 @@ A fully commented example is available in
 | `filesystem` | Sharded files with atomic writes and background GC | `path`, `max-age`, `digest`, `enable-compression`, `compression-level` |
 | `redis` | Redis `GET`/`SET ... EX` | `servers`, `max-age`, `key-prefix`, `digest`, `enable-compression`, `compression-level` |
 | `memcache` | Memcached binary protocol | `servers`, `max-age`, `key-prefix`, `digest`, `enable-compression`, `compression-level` |
+| `s3` | AWS S3 or compatible object store (Garage, MinIO) | `bucket`, `region`, `endpoint`, `access-key`, `secret-key`, `key-prefix`, `digest`, `max-age`, `enable-compression`, `compression-level`, `max-connections`, `connection-timeout` |
 
 `digest` accepts `MD5`, `SHA-1`, `SHA-224`, `SHA-256`, `SHA-384`, `SHA-512`,
 `SHA-512/224`, `SHA-512/256`, `SHA3-224`, `SHA3-256`, `SHA3-384` and
@@ -243,8 +244,8 @@ docker build -t rbcs rust/
 docker run -p 8080:8080 -v $PWD/rbcs-server.toml:/etc/rbcs/rbcs-server.toml rbcs
 ```
 
-The image contains all storage backends. The `full`, `memcache` and `redis`
-tags published by CI point to the same image.
+The image contains all storage backends. The `full`, `memcache`, `redis` and
+`s3` tags published by CI point to the same image.
 
 ## Development
 
@@ -264,6 +265,7 @@ The workspace is organized as:
 | `rbcs-server` | HTTP server, authentication, throttling, in-memory and filesystem caches |
 | `rbcs-server-redis` | Redis backend (feature `redis`) |
 | `rbcs-server-memcache` | Memcached binary protocol backend (feature `memcache`) |
+| `rbcs-server-s3` | S3 backend (feature `s3`) |
 | `rbcs-server-otel` | OTLP export of `tracing` spans (feature `otel`) |
 | `rbcs-client` | asynchronous client library |
 | `rbcs-cli` | the `rbcs` binary |

@@ -13,9 +13,10 @@ name = "rbcs"
 path = "src/main.rs"
 
 [features]
-default = ["redis", "memcache", "otel"]
+default = ["redis", "memcache", "s3", "otel"]
 redis = ["rbcs-server/redis"]
 memcache = ["rbcs-server/memcache"]
+s3 = ["rbcs-server/s3"]
 otel = ["dep:rbcs-server-otel"]
 
 [dependencies]

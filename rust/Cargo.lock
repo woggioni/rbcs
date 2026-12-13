@@ -1720,6 +1720,7 @@ dependencies = [
  "rbcs-common",
  "rbcs-server-memcache",
  "rbcs-server-redis",
+ "rbcs-server-s3",
  "rcgen",
  "regex",
  "rustls",
@@ -1777,6 +1778,31 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "rbcs-server-s3"
+version = "0.6.0"
+dependencies = [
+ "async-compression",
+ "async-trait",
+ "bytes",
+ "flate2",
+ "futures-core",
+ "futures-util",
+ "http-body-util",
+ "humantime",
+ "hyper",
+ "hyper-util",
+ "rand 0.9.5",
+ "rbcs-api",
+ "rbcs-common",
+ "reqwest",
+ "sha2",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
 ]
 
 [[package]]

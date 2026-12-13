@@ -42,6 +42,19 @@ pub async fn create_backend(config: &CacheConfig) -> Result<Arc<dyn CacheBackend
                 ));
             }
         }
+        CacheConfig::S3(config) => {
+            #[cfg(feature = "s3")]
+            {
+                Arc::new(rbcs_server_s3::S3Backend::new(config)?)
+            }
+            #[cfg(not(feature = "s3"))]
+            {
+                let _ = config;
+                return Err(ConfigError::Validation(
+                    "the s3 cache backend is not available in this build".to_string(),
+                ));
+            }
+        }
     })
 }
 

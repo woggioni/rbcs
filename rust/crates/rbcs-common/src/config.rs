@@ -348,6 +348,7 @@ pub enum CacheConfig {
     FileSystem(FileSystemCacheConfig),
     Redis(RedisCacheConfig),
     Memcache(MemcacheCacheConfig),
+    S3(S3CacheConfig),
 }
 
 impl CacheConfig {
@@ -358,6 +359,7 @@ impl CacheConfig {
             CacheConfig::FileSystem(_) => "filesystem",
             CacheConfig::Redis(_) => "redis",
             CacheConfig::Memcache(_) => "memcache",
+            CacheConfig::S3(_) => "s3",
         }
     }
 
@@ -367,6 +369,7 @@ impl CacheConfig {
             CacheConfig::FileSystem(c) => (&c.digest, c.enable_compression, c.compression_level),
             CacheConfig::Redis(c) => (&c.digest, c.enable_compression, c.compression_level),
             CacheConfig::Memcache(c) => (&c.digest, c.enable_compression, c.compression_level),
+            CacheConfig::S3(c) => (&c.digest, c.enable_compression, c.compression_level),
         }
     }
 
@@ -406,6 +409,49 @@ impl CacheConfig {
                     return Err(ConfigError::Validation(
                         "memcache cache requires at least one server".to_string(),
                     ));
+                }
+            }
+            CacheConfig::S3(c) => {
+                if c.bucket.trim().is_empty() {
+                    return Err(ConfigError::Validation(
+                        "s3 cache 'bucket' must not be empty".to_string(),
+                    ));
+                }
+                if c.region.trim().is_empty() {
+                    return Err(ConfigError::Validation(
+                        "s3 cache 'region' must not be empty".to_string(),
+                    ));
+                }
+                if c.access_key.trim().is_empty() {
+                    return Err(ConfigError::Validation(
+                        "s3 cache 'access-key' must not be empty".to_string(),
+                    ));
+                }
+                if c.secret_key.trim().is_empty() {
+                    return Err(ConfigError::Validation(
+                        "s3 cache 'secret-key' must not be empty".to_string(),
+                    ));
+                }
+                if c.max_connections == 0 {
+                    return Err(ConfigError::Validation(
+                        "s3 cache 'max-connections' must be greater than zero".to_string(),
+                    ));
+                }
+                if let Some(endpoint) = &c.endpoint {
+                    let parsed = url::Url::parse(endpoint).map_err(|e| {
+                        ConfigError::Validation(format!("invalid s3 endpoint '{endpoint}': {e}"))
+                    })?;
+                    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+                        return Err(ConfigError::Validation(format!(
+                            "s3 endpoint scheme '{}' is not supported, use http or https",
+                            parsed.scheme()
+                        )));
+                    }
+                    if parsed.host_str().is_none() {
+                        return Err(ConfigError::Validation(format!(
+                            "s3 endpoint '{endpoint}' must include a host"
+                        )));
+                    }
                 }
             }
         }
@@ -510,6 +556,45 @@ pub struct MemcacheServerConfig {
     pub port: u16,
     #[serde(default = "defaults::one")]
     pub max_connections: usize,
+    #[serde(default = "defaults::connection_timeout", with = "humantime_serde")]
+    pub connection_timeout: Duration,
+}
+
+/// S3 cache backend.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct S3CacheConfig {
+    /// Name of the bucket holding the cache entries.
+    pub bucket: String,
+    /// Region of the bucket.
+    #[serde(default = "defaults::s3_region")]
+    pub region: String,
+    /// Base URL of a custom S3-compatible endpoint; leave unset for AWS S3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// Access key ID.
+    pub access_key: String,
+    /// Secret access key.
+    pub secret_key: String,
+    /// Optional prefix prepended to object keys (`<key-prefix>/<key>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_prefix: Option<String>,
+    /// Optional key hashing algorithm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+    /// Entries older than this are reported missing and deleted when read.
+    #[serde(default = "defaults::max_age", with = "humantime_serde")]
+    pub max_age: Duration,
+    /// Enables deflate compression of stored values.
+    #[serde(default = "defaults::enable_compression")]
+    pub enable_compression: bool,
+    /// Deflate compression level between -1 and 9.
+    #[serde(default = "defaults::compression_level")]
+    pub compression_level: i32,
+    /// Maximum number of concurrent connections to the S3 endpoint.
+    #[serde(default = "defaults::s3_max_connections")]
+    pub max_connections: usize,
+    /// Timeout for establishing a connection to the S3 endpoint.
     #[serde(default = "defaults::connection_timeout", with = "humantime_serde")]
     pub connection_timeout: Duration,
 }
@@ -999,6 +1084,14 @@ mod defaults {
         Duration::from_secs(10)
     }
 
+    pub fn s3_region() -> String {
+        "us-east-1".to_string()
+    }
+
+    pub fn s3_max_connections() -> usize {
+        16
+    }
+
     pub fn client_max_connections() -> usize {
         50
     }
@@ -1146,6 +1239,147 @@ max-size = "128MiB"
                 assert_eq!(c.digest, None);
             }
             _ => panic!("wrong cache type"),
+        }
+    }
+
+    #[test]
+    fn parses_s3_backend_defaults_and_full_config() {
+        let defaults_only = ServerConfig::from_toml_str(
+            r#"
+[cache]
+type = "s3"
+bucket = "my-bucket"
+access-key = "my-access-key"
+secret-key = "my-secret-key"
+"#,
+        )
+        .unwrap();
+        assert_eq!(defaults_only.cache.type_name(), "s3");
+        match &defaults_only.cache {
+            CacheConfig::S3(c) => {
+                assert_eq!(c.bucket, "my-bucket");
+                assert_eq!(c.region, "us-east-1");
+                assert_eq!(c.endpoint, None);
+                assert_eq!(c.access_key, "my-access-key");
+                assert_eq!(c.secret_key, "my-secret-key");
+                assert_eq!(c.key_prefix, None);
+                assert_eq!(c.digest, None);
+                assert_eq!(c.max_age, Duration::from_secs(24 * 60 * 60));
+                assert!(c.enable_compression);
+                assert_eq!(c.compression_level, -1);
+                assert_eq!(c.max_connections, 16);
+                assert_eq!(c.connection_timeout, Duration::from_secs(10));
+            }
+            _ => panic!("wrong cache type"),
+        }
+
+        let full = ServerConfig::from_toml_str(
+            r#"
+[cache]
+type = "s3"
+bucket = "my-bucket"
+region = "eu-central-1"
+endpoint = "http://127.0.0.1:9000"
+access-key = "my-access-key"
+secret-key = "my-secret-key"
+key-prefix = "rbcs"
+digest = "SHA-256"
+max-age = "7d"
+enable-compression = false
+compression-level = 7
+max-connections = 32
+connection-timeout = "5s"
+"#,
+        )
+        .unwrap();
+        let serialized = full.to_toml_string().unwrap();
+        let reparsed = ServerConfig::from_toml_str(&serialized).unwrap();
+        assert_eq!(full, reparsed);
+    }
+
+    #[test]
+    fn rejects_invalid_s3_config() {
+        for (toml, expected) in [
+            (
+                r#"
+[cache]
+type = "s3"
+bucket = " "
+access-key = "k"
+secret-key = "s"
+"#,
+                "bucket",
+            ),
+            (
+                r#"
+[cache]
+type = "s3"
+bucket = "b"
+region = ""
+access-key = "k"
+secret-key = "s"
+"#,
+                "region",
+            ),
+            (
+                r#"
+[cache]
+type = "s3"
+bucket = "b"
+access-key = ""
+secret-key = "s"
+"#,
+                "access-key",
+            ),
+            (
+                r#"
+[cache]
+type = "s3"
+bucket = "b"
+access-key = "k"
+secret-key = ""
+"#,
+                "secret-key",
+            ),
+            (
+                r#"
+[cache]
+type = "s3"
+bucket = "b"
+access-key = "k"
+secret-key = "s"
+max-connections = 0
+"#,
+                "max-connections",
+            ),
+            (
+                r#"
+[cache]
+type = "s3"
+bucket = "b"
+access-key = "k"
+secret-key = "s"
+endpoint = "ftp://example.com"
+"#,
+                "not supported",
+            ),
+            (
+                r#"
+[cache]
+type = "s3"
+bucket = "b"
+access-key = "k"
+secret-key = "s"
+endpoint = "not-a-url"
+"#,
+                "invalid s3 endpoint",
+            ),
+        ] {
+            let error = ServerConfig::from_toml_str(toml).unwrap_err();
+            assert!(
+                error.to_string().contains(expected),
+                "expected '{expected}', got: {error}"
+            );
         }
     }
 
