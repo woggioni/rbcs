@@ -91,7 +91,8 @@ path = "${env:RBCS_CACHE_DIR}/rbcs"
 ```
 
 A fully commented example is available in
-[conf/rbcs-server.toml](conf/rbcs-server.toml).
+[conf/rbcs-server.toml](conf/rbcs-server.toml), and the complete option
+reference is in [doc/server_configuration.md](doc/server_configuration.md).
 
 ### Storage backends
 
@@ -210,7 +211,8 @@ empty `trusted-proxies` list trusts every proxy.
 ## Client
 
 The client is configured with `rbcs-client.toml` (see
-[conf/rbcs-client.toml](conf/rbcs-client.toml)):
+[conf/rbcs-client.toml](conf/rbcs-client.toml) and
+[doc/client_configuration.md](doc/client_configuration.md)):
 
 ```bash
 # List profiles
