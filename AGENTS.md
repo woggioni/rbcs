@@ -3,7 +3,7 @@
 ## Project Overview
 
 RBCS (Remote Build Cache Server) is a remote build cache for Gradle and Maven,
-implemented as a Rust workspace under `rust/`. It speaks the same HTTP
+implemented as a Rust workspace at the repository root. It speaks the same HTTP
 protocol as the original Java implementation, which was retired and is
 available in the git history.
 
@@ -12,7 +12,7 @@ The workspace produces a single binary, `rbcs`, with three subcommands:
 `client` (`get`, `put`, `health`, `benchmark`). The stack is tokio + hyper 1.x
 for HTTP, rustls for TLS, clap for the CLI and tracing for logging.
 
-**Crates** (all under `rust/crates/`):
+**Crates** (all under `crates/`):
 
 | Crate | Contents |
 |---|---|
@@ -29,7 +29,6 @@ for HTTP, rustls for TLS, clap for the CLI and tracing for logging.
 ## Build Commands
 
 ```bash
-cd rust
 cargo build                                    # debug build
 cargo build --release                          # release binary at target/release/rbcs
 cargo check --workspace --all-features         # type check everything
@@ -39,7 +38,6 @@ cargo build --no-default-features --features redis,memcache   # trimmed build
 ## Test Commands
 
 ```bash
-cd rust
 cargo test --workspace --all-features          # all tests, all features
 cargo test -p rbcs-server                      # one crate
 cargo test -p rbcs-server --test security      # one integration test binary
@@ -54,7 +52,6 @@ drive them with hyper/reqwest clients. TLS tests generate certificates with
 ## Lint / Format
 
 ```bash
-cd rust
 cargo fmt --all
 cargo clippy --workspace --all-features --all-targets
 ```
@@ -110,7 +107,7 @@ CI enforces formatting and runs the full test suite; keep clippy warning-free.
 TOML files (`rbcs-server.toml`, `rbcs-client.toml`), discovered through
 `RBCS_CONFIGURATION_DIR` or the OS config directory. `${env:NAME}` /
 `${env:NAME:-default}` interpolation is applied to code lines only (comments
-are left untouched). Examples live in `rust/conf/` and are validated by a
+are left untouched). Examples live in `conf/` and are validated by a
 test in `rbcs-common`.
 
 ## Module Dependency Graph

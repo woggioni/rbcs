@@ -29,16 +29,14 @@ the git history.
 Requires a recent Rust toolchain (edition 2024, Rust 1.85+).
 
 ```bash
-cd rust
 cargo build --release
-# binary: rust/target/release/rbcs
+# binary: target/release/rbcs
 ```
 
 All storage backends are compiled in by default. To build a smaller server
 without Redis/memcache/OpenTelemetry:
 
 ```bash
-cd rust
 cargo build --release --no-default-features --features redis,memcache
 ```
 
@@ -47,10 +45,10 @@ cargo build --release --no-default-features --features redis,memcache
 ```bash
 # Start a server on 127.0.0.1:8080 with a filesystem cache.
 # A default rbcs-server.toml is created on first run.
-rust/target/release/rbcs server
+target/release/rbcs server
 
 # Use a specific configuration file and exit after 30 seconds.
-rust/target/release/rbcs server -c /etc/rbcs/rbcs-server.toml -t 30s
+target/release/rbcs server -c /etc/rbcs/rbcs-server.toml -t 30s
 ```
 
 Configuration files are looked up in `RBCS_CONFIGURATION_DIR` when set,
@@ -93,7 +91,7 @@ path = "${env:RBCS_CACHE_DIR}/rbcs"
 ```
 
 A fully commented example is available in
-[rust/conf/rbcs-server.toml](rust/conf/rbcs-server.toml).
+[conf/rbcs-server.toml](conf/rbcs-server.toml).
 
 ### Storage backends
 
@@ -212,7 +210,7 @@ empty `trusted-proxies` list trusts every proxy.
 ## Client
 
 The client is configured with `rbcs-client.toml` (see
-[rust/conf/rbcs-client.toml](rust/conf/rbcs-client.toml)):
+[conf/rbcs-client.toml](conf/rbcs-client.toml)):
 
 ```bash
 # List profiles
@@ -240,7 +238,7 @@ file content (or generates a random one when reading from stdin).
 ## Docker
 
 ```bash
-docker build -t rbcs rust/
+docker build -t rbcs .
 docker run -p 8080:8080 -v $PWD/rbcs-server.toml:/etc/rbcs/rbcs-server.toml rbcs
 ```
 
@@ -250,7 +248,6 @@ and `native` tags published by CI point to the same image.
 ## Development
 
 ```bash
-cd rust
 cargo test --workspace --all-features   # unit + integration tests
 cargo fmt --all                         # formatting
 cargo clippy --workspace --all-features # lints

@@ -28,19 +28,14 @@ jobs:
             rustup component add rustfmt clippy
           fi
       - name: Format check
-        working-directory: rust
         run: cargo fmt --all -- --check
       - name: Clippy
-        working-directory: rust
         run: cargo clippy --workspace --all-features --all-targets -- -D warnings
       - name: Check without default features
-        working-directory: rust
         run: cargo check --workspace --no-default-features
       - name: Test
-        working-directory: rust
         run: cargo test --workspace --all-features
       - name: Release build
-        working-directory: rust
         run: cargo build --release --locked --workspace --bin rbcs
 
   docker-release:
@@ -62,7 +57,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           builder: "multiplatform-builder"
-          context: "rust"
+          context: "."
           build-args: |
             VERSION=${{ github.ref_name }}
             REVISION=${{ github.sha }}
@@ -102,7 +97,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           builder: "multiplatform-builder"
-          context: "rust"
+          context: "."
           build-args: |
             VERSION=dev
             REVISION=${{ github.sha }}

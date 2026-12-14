@@ -1652,15 +1652,15 @@ base-url = "ftp://example.com"
         for (name, contents) in [
             (
                 "rbcs-in-memory.yml",
-                include_str!("../../../../benchmark/rbcs-in-memory.yml"),
+                include_str!("../../../benchmark/rbcs-in-memory.yml"),
             ),
             (
                 "rbcs-filesystem.yml",
-                include_str!("../../../../benchmark/rbcs-filesystem.yml"),
+                include_str!("../../../benchmark/rbcs-filesystem.yml"),
             ),
             (
                 "rbcs-memcache.yml",
-                include_str!("../../../../benchmark/rbcs-memcache.yml"),
+                include_str!("../../../benchmark/rbcs-memcache.yml"),
             ),
         ] {
             let block = extract_configmap_toml(contents)
