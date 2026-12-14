@@ -63,16 +63,6 @@ jobs:
           tags: |
             gitea.woggioni.net/woggioni/rbcs:latest
             gitea.woggioni.net/woggioni/rbcs:${{ github.ref_name }}
-            gitea.woggioni.net/woggioni/rbcs:full
-            gitea.woggioni.net/woggioni/rbcs:${{ github.ref_name }}-full
-            gitea.woggioni.net/woggioni/rbcs:memcache
-            gitea.woggioni.net/woggioni/rbcs:${{ github.ref_name }}-memcache
-            gitea.woggioni.net/woggioni/rbcs:redis
-            gitea.woggioni.net/woggioni/rbcs:${{ github.ref_name }}-redis
-            gitea.woggioni.net/woggioni/rbcs:s3
-            gitea.woggioni.net/woggioni/rbcs:${{ github.ref_name }}-s3
-            gitea.woggioni.net/woggioni/rbcs:native
-            gitea.woggioni.net/woggioni/rbcs:${{ github.ref_name }}-native
 
   docker-dev:
     name: Push dev Docker image
@@ -102,9 +92,3 @@ jobs:
           pull: true
           tags: |
             gitea.woggioni.net/woggioni/rbcs:dev
-            gitea.woggioni.net/woggioni/rbcs:dev-vanilla
-            gitea.woggioni.net/woggioni/rbcs:dev-full
-            gitea.woggioni.net/woggioni/rbcs:dev-memcache
-            gitea.woggioni.net/woggioni/rbcs:dev-redis
-            gitea.woggioni.net/woggioni/rbcs:dev-s3
-            gitea.woggioni.net/woggioni/rbcs:dev-native

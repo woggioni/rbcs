@@ -244,8 +244,10 @@ docker build -t rbcs .
 docker run -p 8080:8080 -v $PWD/rbcs-server.toml:/etc/rbcs/rbcs-server.toml rbcs
 ```
 
-The image contains all storage backends. The `full`, `memcache`, `redis`, `s3`
-and `native` tags published by CI point to the same image.
+The image contains all storage backends (Redis, memcached and S3) and
+OpenTelemetry support. CI publishes it as `gitea.woggioni.net/woggioni/rbcs`
+with the `latest` and `<version>` tags on releases, and `dev` on the `dev`
+branch.
 
 ## Development
 
