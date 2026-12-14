@@ -19,14 +19,10 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
-      - name: Install Rust
+      - name: Install rustfmt and clippy
         run: |
-          if ! command -v cargo >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal -c rustfmt -c clippy
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          elif command -v rustup >/dev/null 2>&1; then
-            rustup component add rustfmt clippy
-          fi
+          rustup default stable
+          rustup component add rustfmt clippy
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Clippy
