@@ -43,7 +43,7 @@ Optional. Defaults to `type = "none"`.
 |---|---|---|
 | `"none"` *(default)* | — | No authentication. |
 | `"basic"` | `user` (string, required), `password` (string, required) | HTTP Basic authentication. |
-| `"tls-client"` | `cert-file` (path, required), `key-file` (path, required) | TLS client certificate authentication using PEM-encoded certificate (chain) and private key files. |
+| `"tls-client"` | `cert-file` (path, required), `key-file` (path, required) | TLS client certificate authentication using PEM-encoded certificate (chain) and private key files. The key may be RSA, ECDSA (P-256, P-384 or P-521) or Ed25519. |
 
 ```toml
 [profiles.basic-example]

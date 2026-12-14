@@ -20,6 +20,7 @@ humantime-serde.workspace = true
 ipnet.workspace = true
 md-5.workspace = true
 regex.workspace = true
+rustls.workspace = true
 serde.workspace = true
 sha1.workspace = true
 sha2.workspace = true

@@ -16,7 +16,7 @@ base64.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 rand.workspace = true
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "deflate", "stream", "http2"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "gzip", "deflate", "stream", "http2"] }
 rustls.workspace = true
 rustls-pemfile.workspace = true
 thiserror.workspace = true

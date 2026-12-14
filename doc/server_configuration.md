@@ -239,6 +239,12 @@ max-age = "7d"
 Optional. When absent, the server speaks plain HTTP. Certificates and keys must
 be PEM-encoded.
 
+TLS is provided by rustls with the AWS-LC crypto provider. Server keys and
+client certificates may use RSA, ECDSA on P-256, P-384 or P-521, or Ed25519.
+This matters for mutual TLS: the server only asks the client for signature
+schemes it can verify, and strict clients such as the JDK refuse to sign with
+a key on any other curve.
+
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `cert-file` | path | *(required)* | PEM file containing the server certificate (or full chain). |

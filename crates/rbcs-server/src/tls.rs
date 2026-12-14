@@ -7,7 +7,6 @@
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::OnceLock;
 
 use rustls::RootCertStore;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -27,17 +26,9 @@ pub enum TlsError {
     Invalid(String),
 }
 
-/// Installs the process-wide rustls crypto provider exactly once.
-pub fn install_crypto_provider() {
-    static INSTALL: OnceLock<()> = OnceLock::new();
-    INSTALL.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
-}
-
 /// Builds a TLS acceptor from the server configuration.
 pub fn build_acceptor(config: &TlsConfig) -> Result<TlsAcceptor, TlsError> {
-    install_crypto_provider();
+    rbcs_common::tls::install_crypto_provider();
     let certificates = read_certificates(&config.cert_file)?;
     if certificates.is_empty() {
         return Err(TlsError::Invalid(format!(

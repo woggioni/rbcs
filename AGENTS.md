@@ -17,7 +17,7 @@ for HTTP, rustls for TLS, clap for the CLI and tracing for logging.
 | Crate | Contents |
 |---|---|
 | `rbcs-api` | `CacheBackend` trait, streaming byte types, versioned value envelope, roles |
-| `rbcs-common` | TOML configuration + validation, CIDR/digest/password/key-mapping helpers, logging |
+| `rbcs-common` | TOML configuration + validation, CIDR/digest/password/key-mapping helpers, logging, TLS provider setup |
 | `rbcs-server` | HTTP server, authentication/RBAC, throttling, in-memory and filesystem caches |
 | `rbcs-server-redis` | Redis backend, optional (feature `redis`) |
 | `rbcs-server-memcache` | Memcached binary protocol backend, optional (feature `memcache`) |

@@ -138,7 +138,8 @@ The `[anonymous]` section enables unauthenticated access; anonymous clients
 can be added to groups like any other user.
 
 TLS client certificates are authenticated by extracting attributes from the
-subject's X.500 name:
+subject's X.500 name. Certificates and keys of type RSA, ECDSA (P-256, P-384
+or P-521) or Ed25519 are supported:
 
 ```toml
 [tls]
@@ -247,7 +248,9 @@ docker run -p 8080:8080 -v $PWD/rbcs-server.toml:/etc/rbcs/rbcs-server.toml rbcs
 The image contains all storage backends (Redis, memcached and S3) and
 OpenTelemetry support. CI publishes it as `gitea.woggioni.net/woggioni/rbcs`
 with the `latest` and `<version>` tags on releases, and `dev` on the `dev`
-branch.
+branch. The image is built for `linux/amd64` only for now; the `linux/arm64`
+build is disabled until the `aws-lc-rs` build has been verified on that
+platform.
 
 ## Development
 
@@ -262,7 +265,7 @@ The workspace is organized as:
 | Crate | Contents |
 |---|---|
 | `rbcs-api` | backend trait, message types, value envelope |
-| `rbcs-common` | TOML configuration, CIDR/digest/password helpers, logging |
+| `rbcs-common` | TOML configuration, CIDR/digest/password helpers, logging, TLS provider setup |
 | `rbcs-server` | HTTP server, authentication, throttling, in-memory and filesystem caches |
 | `rbcs-server-redis` | Redis backend (feature `redis`) |
 | `rbcs-server-memcache` | Memcached binary protocol backend (feature `memcache`) |

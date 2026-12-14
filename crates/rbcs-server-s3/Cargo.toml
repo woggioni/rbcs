@@ -19,7 +19,7 @@ futures-core.workspace = true
 futures-util.workspace = true
 humantime.workspace = true
 rand.workspace = true
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "stream"] }
 sha2.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

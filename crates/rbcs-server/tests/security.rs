@@ -263,6 +263,9 @@ struct TestCertificates {
     client_ca_file: std::path::PathBuf,
     client_cert: CertificateDer<'static>,
     client_key: PrivateKeyDer<'static>,
+    /// The same client identity with a P-521 key.
+    client_cert_p521: CertificateDer<'static>,
+    client_key_p521: PrivateKeyDer<'static>,
 }
 
 fn generate_certificates() -> TestCertificates {
@@ -298,7 +301,15 @@ fn generate_certificates() -> TestCertificates {
         .push(DnType::OrganizationName, "writers");
     let client_key = KeyPair::generate().unwrap();
     let client_certificate = client_params
+        .clone()
         .signed_by(&client_key, &ca_certificate, &ca_key)
+        .unwrap();
+
+    // The retired Java server accepted P-521 client keys, which `ring` can
+    // neither sign with nor verify.
+    let client_key_p521 = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P521_SHA512).unwrap();
+    let client_certificate_p521 = client_params
+        .signed_by(&client_key_p521, &ca_certificate, &ca_key)
         .unwrap();
 
     let server_cert_file = directory.join("server.pem");
@@ -316,6 +327,10 @@ fn generate_certificates() -> TestCertificates {
         client_ca_file,
         client_cert: CertificateDer::from(client_certificate.der().to_vec()),
         client_key: PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(client_key.serialize_der())),
+        client_cert_p521: CertificateDer::from(client_certificate_p521.der().to_vec()),
+        client_key_p521: PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+            client_key_p521.serialize_der(),
+        )),
     }
 }
 
@@ -418,6 +433,24 @@ async fn tls_client_certificate_authentication() {
     let response = tls_request(
         address,
         authenticated_client,
+        Method::PUT,
+        "/key",
+        Bytes::from_static(b"value"),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::CREATED);
+
+    // A client key on P-521 is offered a matching signature scheme as well.
+    let p521_client = client_tls_config(
+        &certificates.ca_pem,
+        Some((
+            certificates.client_cert_p521.clone(),
+            certificates.client_key_p521.clone_key(),
+        )),
+    );
+    let response = tls_request(
+        address,
+        p521_client,
         Method::PUT,
         "/key",
         Bytes::from_static(b"value"),
