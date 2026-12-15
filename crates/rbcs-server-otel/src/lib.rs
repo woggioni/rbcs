@@ -1,10 +1,12 @@
 //! OpenTelemetry integration for RBCS.
 //!
 //! [`init_logging`] installs a `tracing` subscriber that keeps the usual
-//! console output and additionally exports spans through OTLP/HTTP. The
-//! standard OpenTelemetry environment variables are honored, including
-//! `OTEL_SDK_DISABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT` and
-//! `OTEL_SERVICE_NAME`.
+//! console output and additionally exports spans through OTLP/HTTP when an
+//! endpoint is configured. The standard OpenTelemetry environment variables
+//! are honored, including `OTEL_SDK_DISABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT`,
+//! `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and `OTEL_SERVICE_NAME`. Span export
+//! stays disabled unless `OTEL_EXPORTER_OTLP_ENDPOINT` or
+//! `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set to a non-empty value.
 
 use std::sync::OnceLock;
 
@@ -60,9 +62,19 @@ pub fn shutdown() {
 }
 
 fn otel_disabled() -> bool {
-    std::env::var("OTEL_SDK_DISABLED")
+    let explicitly_disabled = std::env::var("OTEL_SDK_DISABLED")
         .map(|value| value.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
+        .unwrap_or(false);
+    explicitly_disabled || !endpoints_configured(|name| std::env::var(name).ok())
+}
+
+fn endpoints_configured(lookup: impl Fn(&str) -> Option<String>) -> bool {
+    [
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+    ]
+    .into_iter()
+    .any(|name| lookup(name).is_some_and(|value| !value.trim().is_empty()))
 }
 
 fn build_provider() -> Result<SdkTracerProvider, Box<dyn std::error::Error + Send + Sync>> {
@@ -77,4 +89,22 @@ fn build_provider() -> Result<SdkTracerProvider, Box<dyn std::error::Error + Sen
         .with_span_processor(processor)
         .with_resource(resource)
         .build())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requires_a_configured_endpoint() {
+        assert!(!endpoints_configured(|_| None));
+        assert!(!endpoints_configured(|_| Some(" ".to_string())));
+        assert!(endpoints_configured(|name| {
+            (name == "OTEL_EXPORTER_OTLP_ENDPOINT").then(|| "http://collector:4318".to_string())
+        }));
+        assert!(endpoints_configured(|name| {
+            (name == "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+                .then(|| "http://collector:4318/v1/traces".to_string())
+        }));
+    }
 }

@@ -399,7 +399,8 @@ group-quota = { calls = 1000, period = "1m" }
 | `RBCS_CONFIGURATION_DIR` | Directory where `rbcs-server.toml` is looked up when `-c` is not passed. |
 | `RUST_LOG` | `tracing` log filter (e.g. `RUST_LOG=rbcs_server=debug,info`). Defaults to `info`. |
 | `OTEL_SDK_DISABLED` | Set to `true` to disable OpenTelemetry span export when built with the `otel` feature. |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP/HTTP collector endpoint (standard OpenTelemetry variable). |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP/HTTP collector endpoint (standard OpenTelemetry variable). Span export is disabled unless this or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Trace-specific OTLP/HTTP endpoint (standard OpenTelemetry variable). |
 | `OTEL_SERVICE_NAME` | Service name reported in exported spans (standard OpenTelemetry variable). |
 
 ## CLI options
