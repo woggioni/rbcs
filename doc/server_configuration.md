@@ -35,7 +35,7 @@ filesystem-backed configuration (`127.0.0.1:8080`, `max-age = "7d"`,
     is unset.
   - `${env:NAME:-default}` — falls back to `default` when `NAME` is unset.
   - `$$` — literal `$` (a lone `$` not followed by `$` or `{`, such as in
-    Argon2 hashes, is left untouched).
+    password hashes, is left untouched).
   - Comments (`# ...`) are not interpolated.
 
 ```toml
@@ -267,7 +267,7 @@ Selects how incoming requests are authenticated via `type`.
 | `type` | Description | Requirements |
 |---|---|---|
 | `"none"` *(default)* | Disables authentication and role checks; all requests are allowed. | — |
-| `"basic"` | HTTP Basic authentication against Argon2 hashes in `[[users]]`. Requests without a Basic `Authorization` header fall back to `anonymous`. | Every entry in `[[users]]` must define `password`. |
+| `"basic"` | HTTP Basic authentication against salted SHA-256 hashes in `[[users]]`. Requests without a Basic `Authorization` header fall back to `anonymous`. | Every entry in `[[users]]` must define `password`. |
 | `"client-certificate"` | Extracts username and/or group from the TLS client certificate's subject X.500 name. Clients without a certificate fall back to `anonymous`. | `[tls]` with `client-ca-file` must be configured. |
 | `"forwarded-client-certificate"` | Extracts username and/or group from an RFC 4514 subject DN forwarded by a reverse proxy in an HTTP header. Requests without the header fall back to `anonymous`. | `bind.trusted-proxies` must be non-empty. |
 
@@ -324,7 +324,7 @@ Role-based access control applies whenever `authentication.type` is not
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `name` | string | *(required)* | Unique, non-empty username. `"anonymous"` is reserved. |
-| `password` | string | none | Argon2 PHC password hash (`argon2id`, `argon2i` or `argon2d`), generated with `rbcs password`. Required when `authentication.type = "basic"`. |
+| `password` | string | none | Salted SHA-256 password hash (`$sha256$<base64-salt>$<base64-digest>`), generated with `rbcs password`. Required when `authentication.type = "basic"`. |
 | `quota` | [quota](#quotas) | none | Personal call quota for this user. Overrides any `user-quota` inherited from groups. |
 
 ### `[anonymous]`
@@ -373,7 +373,7 @@ type = "basic"
 
 [[users]]
 name = "ci"
-password = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$Z7KX"
+password = "$sha256$c29tZXNhbHQ$Z7KX"
 quota = { calls = 100, period = "1s" }
 
 [anonymous]

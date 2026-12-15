@@ -117,7 +117,7 @@ type = "basic"   # "none" | "basic" | "client-certificate" | "forwarded-client-c
 
 [[users]]
 name = "build-cache-user"
-password = "$argon2id$v=19$m=19456,t=2,p=1$..."
+password = "$sha256$<base64-salt>$<base64-digest>"
 
 [anonymous]
 
@@ -283,8 +283,9 @@ working. Everything else is new:
 
 * **Configuration** is TOML instead of XML; the XML schema and XSD validation
   are replaced by strict deserialization plus explicit validation.
-* **Password hashes** use Argon2id PHC strings. Hashes from the Java version
-  are not accepted; regenerate them with `rbcs password`.
+* **Password hashes** use salted SHA-256 strings
+  (`$sha256$<base64-salt>$<base64-digest>`). Hashes from the Java version are
+  not accepted; regenerate them with `rbcs password`.
 * **TLS** uses PEM certificate/key files (rustls). JKS and PKCS#12 keystores
   are not supported; convert them to PEM, e.g. with
   `openssl pkcs12 -in keystore.p12 -out server.pem -nodes`.

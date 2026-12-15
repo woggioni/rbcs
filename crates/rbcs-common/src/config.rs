@@ -686,7 +686,7 @@ impl X500NameExtractorConfig {
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct UserConfig {
     pub name: String,
-    /// Argon2 password hash, required for basic authentication.
+    /// Salted SHA-256 password hash, required for basic authentication.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1166,12 +1166,12 @@ pattern = "(.*)"
 
 [[users]]
 name = "user1"
-password = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$Z7KX"
+password = "$sha256$c29tZXNhbHQ$Z7KX"
 quota = { calls = 100, period = "1s" }
 
 [[users]]
 name = "user2"
-password = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$Z7KX"
+password = "$sha256$c29tZXNhbHQ$Z7KX"
 
 [anonymous]
 quota = { calls = 10, period = "60s", initial-available-calls = 5, max-available-calls = 10 }

@@ -23,7 +23,6 @@ description = "Remote Build Cache Server"
 
 [workspace.dependencies]
 anyhow = "1.0"
-argon2 = { version = "0.5", features = ["std"] }
 async-compression = { version = "0.4", features = ["tokio", "zlib", "gzip"] }
 async-trait = "0.1"
 base64 = "0.22"

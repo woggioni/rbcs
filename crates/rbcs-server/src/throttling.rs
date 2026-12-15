@@ -287,7 +287,7 @@ type = "in-memory"
 
 [[users]]
 name = "bob"
-password = "$argon2id$v=19$m=1,t=1,p=1$c2FsdA$aGFzaA"
+password = "$sha256$c29tZXNhbHQ$aGFzaA"
 
 [[groups]]
 name = "team"

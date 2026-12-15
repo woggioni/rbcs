@@ -198,10 +198,10 @@ pub(crate) mod tests {
         let input = r#"
 # use ${env:RBCS_INTERPOLATION_TEST_MISSING} here
 path = "/cache" # and ${env:RBCS_INTERPOLATION_TEST_MISSING} too
-hash = "$argon2id$v=19$m=1$c2FsdA$aGFzaA"
+hash = "$sha256$c29tZXNhbHQ$aGFzaA"
 "#;
         let rendered = render_toml(input).unwrap();
         assert!(rendered.contains("${env:RBCS_INTERPOLATION_TEST_MISSING}"));
-        assert!(rendered.contains("$argon2id$v=19"));
+        assert!(rendered.contains("$sha256$"));
     }
 }

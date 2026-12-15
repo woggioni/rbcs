@@ -104,7 +104,7 @@ compression-level = -1
 # HTTP basic authentication users; generate hashes with `rbcs password`.
 # [[users]]
 # name = "build-cache-user"
-# password = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$..."
+# password = "$sha256$<base64-salt>$<base64-digest>"
 # quota = { calls = 100, period = "1s" }
 
 # Allow unauthenticated access.

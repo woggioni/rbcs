@@ -2,7 +2,7 @@
 //!
 //! Three mechanisms are supported, mirroring the original RBCS:
 //!
-//! * HTTP basic authentication against Argon2 password hashes
+//! * HTTP basic authentication against salted SHA-256 password hashes
 //! * TLS client certificate authentication, with users and groups extracted
 //!   from the subject's X.500 name by regular expressions
 //! * client certificate authentication based on a subject DN forwarded by a

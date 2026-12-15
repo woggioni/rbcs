@@ -11,7 +11,6 @@ description = "Shared configuration and utility code for RBCS"
 [dependencies]
 rbcs-api = { path = "../rbcs-api" }
 
-argon2.workspace = true
 base64.workspace = true
 digest = "0.10"
 directories.workspace = true
@@ -19,6 +18,7 @@ humantime.workspace = true
 humantime-serde.workspace = true
 ipnet.workspace = true
 md-5.workspace = true
+rand.workspace = true
 regex.workspace = true
 rustls.workspace = true
 serde.workspace = true

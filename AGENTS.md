@@ -8,7 +8,7 @@ protocol as the original Java implementation, which was retired and is
 available in the git history.
 
 The workspace produces a single binary, `rbcs`, with three subcommands:
-`server` (the cache server), `password` (Argon2id hash generation) and
+`server` (the cache server), `password` (salted SHA-256 hash generation) and
 `client` (`get`, `put`, `health`, `benchmark`). The stack is tokio + hyper 1.x
 for HTTP, rustls for TLS, clap for the CLI and tracing for logging.
 
