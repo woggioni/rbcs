@@ -11,7 +11,7 @@ env:
 jobs:
   build:
     name: Build and publish
-    runs-on: hostinger
+    runs-on: woryzen
     timeout-minutes: 120
     container:
       image: gitea.woggioni.net/woggioni/gitea-runner/archlinux:latest
@@ -48,7 +48,7 @@ jobs:
           path: docker/build/docker
   docker-release:
     name: Push release Docker images
-    runs-on: hostinger
+    runs-on: woryzen
     needs: build
     if: startsWith(github.ref, 'refs/tags/')
     timeout-minutes: 90
@@ -157,7 +157,7 @@ jobs:
           target: release-jlink
   docker-dev:
     name: Push dev Docker images
-    runs-on: hostinger
+    runs-on: woryzen
     needs: build
     if: github.ref == 'refs/heads/dev'
     timeout-minutes: 90
