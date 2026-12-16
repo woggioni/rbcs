@@ -12,7 +12,7 @@ on:
 jobs:
   test:
     name: Build and test
-    runs-on: hostinger
+    runs-on: woryzen
     timeout-minutes: 60
     container:
       image: gitea.woggioni.net/woggioni/gitea-runner/archlinux:latest
@@ -36,7 +36,7 @@ jobs:
 
   docker-release:
     name: Push release Docker image
-    runs-on: hostinger
+    runs-on: woryzen
     needs: test
     if: startsWith(github.ref, 'refs/tags/')
     timeout-minutes: 90
@@ -67,7 +67,7 @@ jobs:
 
   docker-dev:
     name: Push dev Docker image
-    runs-on: hostinger
+    runs-on: woryzen
     needs: test
     if: github.ref == 'refs/heads/dev'
     timeout-minutes: 90
