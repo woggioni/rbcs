@@ -6,7 +6,7 @@ mod commands;
 
 /// Remote Build Cache Server.
 #[derive(Parser, Debug)]
-#[command(name = "rbcs", version, about, long_about = None)]
+#[command(name = "rbcs", version = env!("RBCS_VERSION"), about, long_about = None)]
 struct Cli {
     #[command(subcommand)]
     command: Command,

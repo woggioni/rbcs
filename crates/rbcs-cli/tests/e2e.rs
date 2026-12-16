@@ -380,6 +380,26 @@ async fn cli_binary_end_to_end() {
 }
 
 #[tokio::test]
+async fn cli_reports_build_version() {
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_rbcs"))
+        .arg("--version")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "version failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let version = env!("RBCS_VERSION");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains(version),
+        "unexpected version output: {stdout}"
+    );
+}
+
+#[tokio::test]
 async fn cli_server_bootstraps_default_configuration_and_shuts_down() {
     let directory =
         std::env::temp_dir().join(format!("rbcs-cli-server-{:016x}", rand::random::<u64>()));

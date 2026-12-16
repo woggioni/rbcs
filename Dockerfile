@@ -3,6 +3,7 @@
 ARG ALPINE_VERSION=3.25
 FROM rust:1-alpine${ALPINE_VERSION} AS builder
 ARG TARGETARCH
+ARG VERSION=dev
 # openssl-dev provides the headers for linking against the system OpenSSL.
 RUN apk add --no-cache build-base openssl-dev
 # Alpine's Rust targets link statically by default, which rejects the shared
@@ -14,7 +15,7 @@ COPY crates ./crates
 RUN --mount=type=cache,id=rbcs-cargo-registry-${TARGETARCH},target=/usr/local/cargo/registry \
     --mount=type=cache,id=rbcs-cargo-git-${TARGETARCH},target=/usr/local/cargo/git \
     --mount=type=cache,id=rbcs-target-${TARGETARCH},target=/build/target \
-    cargo build --release --locked --workspace --bin rbcs \
+    RBCS_VERSION="${VERSION}" cargo build --release --locked --workspace --bin rbcs \
     && cp /build/target/release/rbcs /usr/local/bin/rbcs
 
 FROM alpine:${ALPINE_VERSION} AS release

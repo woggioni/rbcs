@@ -1576,7 +1576,7 @@ dependencies = [
 
 [[package]]
 name = "rbcs-api"
-version = "0.6.0"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1588,7 +1588,7 @@ dependencies = [
 
 [[package]]
 name = "rbcs-cli"
-version = "0.6.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1612,7 +1612,7 @@ dependencies = [
 
 [[package]]
 name = "rbcs-client"
-version = "0.6.0"
+version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -1630,7 +1630,7 @@ dependencies = [
 
 [[package]]
 name = "rbcs-common"
-version = "0.6.0"
+version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
  "digest",
@@ -1655,7 +1655,7 @@ dependencies = [
 
 [[package]]
 name = "rbcs-server"
-version = "0.6.0"
+version = "0.0.0"
 dependencies = [
  "async-compression",
  "async-trait",
@@ -1692,7 +1692,7 @@ dependencies = [
 
 [[package]]
 name = "rbcs-server-memcache"
-version = "0.6.0"
+version = "0.0.0"
 dependencies = [
  "async-compression",
  "async-trait",
@@ -1708,7 +1708,7 @@ dependencies = [
 
 [[package]]
 name = "rbcs-server-otel"
-version = "0.6.0"
+version = "0.0.0"
 dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
@@ -1720,7 +1720,7 @@ dependencies = [
 
 [[package]]
 name = "rbcs-server-redis"
-version = "0.6.0"
+version = "0.0.0"
 dependencies = [
  "async-compression",
  "async-trait",
@@ -1737,7 +1737,7 @@ dependencies = [
 
 [[package]]
 name = "rbcs-server-s3"
-version = "0.6.0"
+version = "0.0.0"
 dependencies = [
  "async-compression",
  "async-trait",
