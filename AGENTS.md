@@ -10,14 +10,14 @@ available in the git history.
 The workspace produces a single binary, `rbcs`, with three subcommands:
 `server` (the cache server), `password` (salted SHA-256 hash generation) and
 `client` (`get`, `put`, `health`, `benchmark`). The stack is tokio + hyper 1.x
-for HTTP, rustls for TLS, clap for the CLI and tracing for logging.
+for HTTP, OpenSSL for TLS, clap for the CLI and tracing for logging.
 
 **Crates** (all under `crates/`):
 
 | Crate | Contents |
 |---|---|
 | `rbcs-api` | `CacheBackend` trait, streaming byte types, versioned value envelope, roles |
-| `rbcs-common` | TOML configuration + validation, CIDR/digest/password/key-mapping helpers, logging, TLS provider setup |
+| `rbcs-common` | TOML configuration + validation, CIDR/digest/password/key-mapping helpers, logging |
 | `rbcs-server` | HTTP server, authentication/RBAC, throttling, in-memory and filesystem caches |
 | `rbcs-server-redis` | Redis backend, optional (feature `redis`) |
 | `rbcs-server-memcache` | Memcached binary protocol backend, optional (feature `memcache`) |
@@ -34,6 +34,14 @@ cargo build --release                          # release binary at target/releas
 cargo check --workspace --all-features         # type check everything
 cargo build --no-default-features --features redis,memcache   # trimmed build
 ```
+
+The binary links against the operating system's OpenSSL, so the build needs
+its development headers (`libssl-dev` on Debian and Ubuntu, `openssl` on
+Arch, `openssl-dev` on Alpine). The Dockerfile pins builder and release
+images to the same Alpine version so that the binary runs with the library it
+was linked against. On Alpine, Rust links statically by default and rejects
+the shared library, so the build runs with
+`RUSTFLAGS="-C target-feature=-crt-static"`.
 
 ## Test Commands
 

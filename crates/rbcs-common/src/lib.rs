@@ -8,7 +8,6 @@
 //! * key digest algorithms ([`digest`])
 //! * password hashing ([`password`])
 //! * logging setup ([`logging`])
-//! * TLS provider setup ([`tls`])
 //! * byte-size parsing ([`bytesize`])
 
 pub mod bytesize;
@@ -20,6 +19,5 @@ pub mod interpolate;
 pub mod keys;
 pub mod logging;
 pub mod password;
-pub mod tls;
 
 pub use error::ConfigError;

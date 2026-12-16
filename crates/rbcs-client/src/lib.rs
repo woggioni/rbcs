@@ -4,17 +4,18 @@
 //! connection pooling, HTTP basic / TLS client certificate authentication,
 //! transparent compression and a configurable retry policy.
 
-use std::sync::Arc;
+use std::path::Path;
 use std::time::Duration;
 
 use bytes::Bytes;
+use openssl::error::ErrorStack;
+use openssl::pkcs12::Pkcs12;
+use openssl::pkey::PKey;
+use openssl::stack::Stack;
+use openssl::x509::X509;
 use rand::Rng as _;
 use reqwest::StatusCode;
 use reqwest::header::{CONTENT_DISPOSITION, CONTENT_TYPE, RETRY_AFTER};
-use rustls::RootCertStore;
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 use url::Url;
 
 use rbcs_api::CacheValueMetadata;
@@ -46,10 +47,26 @@ impl Client {
     /// Builds a client from a connection profile.
     pub fn new(profile: &ClientProfileConfig) -> Result<Self, ClientError> {
         let base_url = Url::parse(&profile.base_url)?;
-        let tls = build_tls_config(profile)?;
         let mut builder = reqwest::Client::builder()
             .pool_max_idle_per_host(profile.max_connections)
-            .use_preconfigured_tls(tls);
+            .min_tls_version(reqwest::tls::Version::TLS_1_2);
+        if let Some(trust_store) = &profile.tls_trust_store {
+            // The configured store replaces the system roots.
+            builder = builder
+                .tls_built_in_root_certs(false)
+                .add_root_certificate(read_certificate(&trust_store.file)?);
+            if !trust_store.verify_server_certificate {
+                builder = builder
+                    .danger_accept_invalid_certs(true)
+                    .danger_accept_invalid_hostnames(true);
+            }
+        }
+        if let ClientAuthenticationConfig::TlsClient(credentials) = &profile.authentication {
+            builder = builder.identity(read_identity(
+                &credentials.cert_file,
+                &credentials.key_file,
+            )?);
+        }
         if let Some(timeout) = profile.connection_timeout {
             builder = builder.connect_timeout(timeout);
         }
@@ -218,112 +235,55 @@ async fn sleep_before_retry(
     tokio::time::sleep(delay).await;
 }
 
-/// Builds the rustls client configuration for a profile.
-fn build_tls_config(profile: &ClientProfileConfig) -> Result<ClientConfig, ClientError> {
-    let mut roots = RootCertStore::empty();
-    let mut verify_server = true;
-    match &profile.tls_trust_store {
-        Some(trust_store) => {
-            verify_server = trust_store.verify_server_certificate;
-            let certificates = read_certificates(&trust_store.file)?;
-            for certificate in certificates {
-                roots.add(certificate).map_err(|error| {
-                    ClientError::Config(format!("invalid CA certificate: {error}"))
-                })?;
-            }
-        }
-        None => {
-            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        }
-    }
-    let builder = ClientConfig::builder().with_root_certificates(roots);
-    let config = match &profile.authentication {
-        ClientAuthenticationConfig::TlsClient(credentials) => {
-            let certificates = read_certificates(&credentials.cert_file)?;
-            let key = read_private_key(&credentials.key_file)?;
-            builder
-                .with_client_auth_cert(certificates, key)
-                .map_err(|error| ClientError::Config(format!("invalid client identity: {error}")))?
-        }
-        _ => builder.with_no_client_auth(),
-    };
-    if !verify_server {
-        let mut config = config;
-        config
-            .dangerous()
-            .set_certificate_verifier(Arc::new(NoVerification));
-        return Ok(config);
-    }
-    Ok(config)
+fn read_certificate(path: &Path) -> Result<reqwest::Certificate, ClientError> {
+    let pem = std::fs::read(path)?;
+    reqwest::Certificate::from_pem(&pem).map_err(|error| {
+        ClientError::Config(format!("invalid PEM file '{}': {error}", path.display()))
+    })
 }
 
-fn read_certificates(path: &std::path::Path) -> Result<Vec<CertificateDer<'static>>, ClientError> {
-    let file = std::fs::File::open(path)?;
-    let mut reader = std::io::BufReader::new(file);
-    let certificates = rustls_pemfile::certs(&mut reader)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| {
-            ClientError::Config(format!("invalid PEM file '{}': {error}", path.display()))
-        })?;
-    if certificates.is_empty() {
-        return Err(ClientError::Config(format!(
+/// Reads the certificate chain and its private key.
+///
+/// reqwest only accepts PKCS#8 keys, so the identity takes a detour through
+/// a PKCS#12 archive to accept every key format OpenSSL can read.
+fn read_identity(cert_file: &Path, key_file: &Path) -> Result<reqwest::Identity, ClientError> {
+    let certificates = X509::stack_from_pem(&std::fs::read(cert_file)?)
+        .map_err(|error| pem_error(cert_file, error))?;
+    let leaf = certificates.first().ok_or_else(|| {
+        ClientError::Config(format!(
             "no certificates found in '{}'",
-            path.display()
-        )));
+            cert_file.display()
+        ))
+    })?;
+    let key = PKey::private_key_from_pem(&std::fs::read(key_file)?)
+        .map_err(|error| pem_error(key_file, error))?;
+
+    let mut chain = Stack::new().map_err(openssl_error)?;
+    for certificate in certificates.iter().skip(1) {
+        chain.push(certificate.clone()).map_err(openssl_error)?;
     }
-    Ok(certificates)
+    let archive = Pkcs12::builder()
+        .name("rbcs")
+        .pkey(&key)
+        .cert(leaf)
+        .ca(chain)
+        .build2("")
+        .map_err(openssl_error)?;
+    let archive = archive.to_der().map_err(openssl_error)?;
+    reqwest::Identity::from_pkcs12_der(&archive, "").map_err(|error| {
+        ClientError::Config(format!(
+            "invalid client identity '{}': {error}",
+            cert_file.display()
+        ))
+    })
 }
 
-fn read_private_key(path: &std::path::Path) -> Result<PrivateKeyDer<'static>, ClientError> {
-    let file = std::fs::File::open(path)?;
-    let mut reader = std::io::BufReader::new(file);
-    rustls_pemfile::private_key(&mut reader)
-        .map_err(|error| {
-            ClientError::Config(format!("invalid PEM file '{}': {error}", path.display()))
-        })?
-        .ok_or_else(|| ClientError::Config(format!("no private key found in '{}'", path.display())))
+fn pem_error(path: &Path, error: ErrorStack) -> ClientError {
+    ClientError::Config(format!("invalid PEM file '{}': {error}", path.display()))
 }
 
-/// Certificate verifier that accepts any certificate; used when
-/// `verify-server-certificate = false`.
-#[derive(Debug)]
-struct NoVerification;
-
-impl ServerCertVerifier for NoVerification {
-    fn verify_server_cert(
-        &self,
-        _end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: rustls::pki_types::UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Ok(HandshakeSignatureValid::assertion())
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Ok(HandshakeSignatureValid::assertion())
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        rustls::crypto::aws_lc_rs::default_provider()
-            .signature_verification_algorithms
-            .supported_schemes()
-    }
+fn openssl_error(error: ErrorStack) -> ClientError {
+    ClientError::Config(error.to_string())
 }
 
 #[cfg(test)]

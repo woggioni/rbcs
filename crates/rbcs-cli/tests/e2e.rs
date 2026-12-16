@@ -8,9 +8,10 @@ use rbcs_client::Client;
 use rbcs_common::bytesize::ByteSize;
 use rbcs_common::config::{
     AnonymousUserConfig, AuthenticationConfig, BindConfig, CacheConfig, ClientAuthenticationConfig,
-    ClientConfig, ClientConnectionConfig, ClientProfileConfig, ConnectionConfig, GroupConfig,
+    ClientCertificateAuthConfig, ClientConfig, ClientConnectionConfig, ClientProfileConfig,
+    ClientTlsAuthConfig, ClientTrustStoreConfig, ConnectionConfig, GroupConfig,
     InMemoryCacheConfig, QuotaConfig, RateLimiterConfig, RetryPolicyConfig, ServerConfig,
-    UserConfig,
+    TlsConfig, UserConfig, X500NameExtractorConfig,
 };
 use rbcs_common::password::hash_password;
 use rbcs_server::{Server, ServerHandle};
@@ -149,6 +150,126 @@ async fn client_basic_authentication() {
     assert!(bad_client.get("key").await.is_err());
 
     server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn client_tls_with_client_certificate() {
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair};
+
+    let directory =
+        std::env::temp_dir().join(format!("rbcs-tls-client-{:016x}", rand::random::<u64>()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = |name: &str| directory.join(name);
+
+    let mut ca_params = CertificateParams::new(Vec::new()).unwrap();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    // Distinct names matter: OpenSSL treats a certificate whose issuer has
+    // the same name as its subject, and which carries no key identifier, as
+    // self-signed and refuses it.
+    ca_params
+        .distinguished_name
+        .push(DnType::CommonName, "rbcs-ca");
+    let ca_key = KeyPair::generate().unwrap();
+    let ca = ca_params.clone().self_signed(&ca_key).unwrap();
+    // A CA that did not issue the server certificate.
+    let other_ca = ca_params
+        .self_signed(&KeyPair::generate().unwrap())
+        .unwrap();
+
+    let server_key = KeyPair::generate().unwrap();
+    let server_params =
+        CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()]).unwrap();
+    let server_certificate = server_params.signed_by(&server_key, &ca, &ca_key).unwrap();
+
+    let mut client_params = CertificateParams::new(Vec::new()).unwrap();
+    client_params
+        .distinguished_name
+        .push(DnType::CommonName, "rbcs-client");
+    let client_key = KeyPair::generate().unwrap();
+    let client_certificate = client_params.signed_by(&client_key, &ca, &ca_key).unwrap();
+
+    std::fs::write(path("ca.pem"), ca.pem()).unwrap();
+    std::fs::write(path("other-ca.pem"), other_ca.pem()).unwrap();
+    std::fs::write(path("server.pem"), server_certificate.pem()).unwrap();
+    std::fs::write(path("server.key"), server_key.serialize_pem()).unwrap();
+    std::fs::write(path("client.pem"), client_certificate.pem()).unwrap();
+    std::fs::write(path("client.key"), client_key.serialize_pem()).unwrap();
+
+    let mut config = server_config(memory_cache());
+    config.tls = Some(TlsConfig {
+        cert_file: path("server.pem"),
+        key_file: path("server.key"),
+        client_ca_file: Some(path("ca.pem")),
+        require_client_certificate: true,
+    });
+    config.authentication = AuthenticationConfig::ClientCertificate(ClientCertificateAuthConfig {
+        user_extractor: Some(X500NameExtractorConfig {
+            attribute_name: "CN".to_string(),
+            pattern: "(.*)".to_string(),
+        }),
+        group_extractor: None,
+    });
+    config.users = vec![UserConfig {
+        name: "rbcs-client".to_string(),
+        password: None,
+        quota: None,
+    }];
+    config.groups = vec![GroupConfig {
+        name: "writers".to_string(),
+        roles: vec![rbcs_api::Role::Reader, rbcs_api::Role::Writer],
+        users: vec!["rbcs-client".to_string()],
+        user_quota: None,
+        group_quota: None,
+    }];
+    let server = start(config).await;
+
+    let mut profile = profile(server.local_addr());
+    profile.base_url = format!("https://{}/", server.local_addr());
+    profile.authentication = ClientAuthenticationConfig::TlsClient(ClientTlsAuthConfig {
+        cert_file: path("client.pem"),
+        key_file: path("client.key"),
+    });
+    let trust_store = |file: &str, verify: bool| {
+        Some(ClientTrustStoreConfig {
+            file: path(file),
+            verify_server_certificate: verify,
+        })
+    };
+
+    // The client certificate authenticates, and only the configured CA is
+    // trusted.
+    let mut trusted = profile.clone();
+    trusted.tls_trust_store = trust_store("ca.pem", true);
+    let client = Client::new(&trusted).unwrap();
+    client
+        .put(
+            "key",
+            Bytes::from_static(b"value"),
+            &CacheValueMetadata::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        client.get("key").await.unwrap().unwrap(),
+        Bytes::from_static(b"value")
+    );
+
+    // A CA that did not issue the server certificate is refused.
+    let mut untrusted = profile.clone();
+    untrusted.tls_trust_store = trust_store("other-ca.pem", true);
+    assert!(Client::new(&untrusted).unwrap().get("key").await.is_err());
+
+    // Unless verification is switched off.
+    let mut unverified = profile;
+    unverified.tls_trust_store = trust_store("other-ca.pem", false);
+    let client = Client::new(&unverified).unwrap();
+    assert_eq!(
+        client.get("key").await.unwrap().unwrap(),
+        Bytes::from_static(b"value")
+    );
+
+    server.shutdown().await.unwrap();
+    let _ = std::fs::remove_dir_all(&directory);
 }
 
 #[tokio::test]

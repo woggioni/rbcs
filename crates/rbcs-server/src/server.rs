@@ -1,6 +1,7 @@
 //! Server lifecycle: binding, accepting connections and graceful shutdown.
 
 use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,10 +10,13 @@ use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use hyper_util::server::graceful::{GracefulShutdown, Watcher};
 use ipnet::IpNet;
+use openssl::ssl::{Ssl, SslContext};
+use openssl::x509::{X509, X509Ref};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tokio_openssl::SslStream;
 use tracing::{debug, info, warn};
 
 use rbcs_common::ConfigError;
@@ -63,7 +67,7 @@ impl Server {
             .config
             .tls
             .as_ref()
-            .map(tls::build_acceptor)
+            .map(tls::build_context)
             .transpose()?;
         let listener = bind(&self.config).await?;
         let local_addr = listener.local_addr()?;
@@ -181,7 +185,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> AsyncStream for T {}
 async fn serve_connection(
     mut stream: TcpStream,
     mut peer: SocketAddr,
-    tls: Option<tokio_rustls::TlsAcceptor>,
+    tls: Option<SslContext>,
     timeouts: IdleTimeouts,
     proxy_protocol_enabled: bool,
     trusted_proxies: Arc<Vec<IpNet>>,
@@ -201,28 +205,48 @@ async fn serve_connection(
     let activity = Arc::new(Activity::new());
     let monitored = MonitoredIo::new(stream, Arc::clone(&activity));
     match tls {
-        Some(acceptor) => {
+        Some(context) => {
+            let mut ssl = Ssl::new(&context)
+                .map_err(|error| ServerError::Other(format!("TLS setup failed: {error}")))?;
+            ssl.set_accept_state();
+            let mut tls_stream = SslStream::new(ssl, monitored)
+                .map_err(|error| ServerError::Other(format!("TLS setup failed: {error}")))?;
             let handshake_timeout = if timeouts.read.is_zero() {
                 MIN_TLS_HANDSHAKE_TIMEOUT
             } else {
                 timeouts.read.max(MIN_TLS_HANDSHAKE_TIMEOUT)
             };
-            let tls_stream =
-                match tokio::time::timeout(handshake_timeout, acceptor.accept(monitored)).await {
-                    Ok(Ok(stream)) => stream,
-                    Ok(Err(error)) => {
-                        return Err(ServerError::Other(format!("TLS handshake failed: {error}")));
-                    }
-                    Err(_) => {
-                        return Err(ServerError::Other("TLS handshake timed out".to_string()));
-                    }
-                };
+            match tokio::time::timeout(handshake_timeout, Pin::new(&mut tls_stream).accept()).await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    return Err(ServerError::Other(format!("TLS handshake failed: {error}")));
+                }
+                Err(_) => {
+                    return Err(ServerError::Other("TLS handshake timed out".to_string()));
+                }
+            }
+            // Unlike on the client side, OpenSSL leaves the peer's own
+            // certificate out of the chain it reports to a server.
             let client_cert = {
-                let (_, connection) = tls_stream.get_ref();
-                connection
-                    .peer_certificates()
-                    .map(|certificates| certificates.to_vec())
+                let ssl = tls_stream.ssl();
+                let mut chain: Vec<X509> = ssl.peer_certificate().into_iter().collect();
+                if let Some(issuers) = ssl.peer_cert_chain() {
+                    chain.extend(issuers.iter().map(X509Ref::to_owned));
+                }
+                if chain.is_empty() { None } else { Some(chain) }
             };
+            let client_cert = client_cert
+                .map(|chain| {
+                    chain
+                        .iter()
+                        .map(|certificate| certificate.to_der())
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()
+                .map_err(|error| {
+                    ServerError::Other(format!("failed to encode client certificate: {error}"))
+                })?;
             let info = ConnectionInfo {
                 peer,
                 client_cert,

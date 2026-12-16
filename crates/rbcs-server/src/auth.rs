@@ -392,7 +392,9 @@ impl Authenticator {
                 };
                 let user = user_extractor
                     .as_ref()
-                    .and_then(|extractor| extractor.extract_from_certificate(certificate.as_ref()))
+                    .and_then(|extractor| {
+                        extractor.extract_from_certificate(certificate.as_slice())
+                    })
                     .map(|name| {
                         rbac.user_by_name(&name).ok_or_else(|| {
                             HttpError::unauthorized(format!(
@@ -403,7 +405,9 @@ impl Authenticator {
                     .transpose()?;
                 let group = group_extractor
                     .as_ref()
-                    .and_then(|extractor| extractor.extract_from_certificate(certificate.as_ref()))
+                    .and_then(|extractor| {
+                        extractor.extract_from_certificate(certificate.as_slice())
+                    })
                     .map(|name| {
                         rbac.group_by_name(&name).ok_or_else(|| {
                             HttpError::unauthorized(format!(

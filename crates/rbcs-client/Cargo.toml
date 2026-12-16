@@ -15,12 +15,10 @@ rbcs-common = { path = "../rbcs-common" }
 base64.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
+openssl.workspace = true
 rand.workspace = true
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "gzip", "deflate", "stream", "http2"] }
-rustls.workspace = true
-rustls-pemfile.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "gzip", "deflate", "stream", "http2"] }
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
-webpki-roots = "0.26"

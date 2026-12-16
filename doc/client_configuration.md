@@ -43,7 +43,7 @@ Optional. Defaults to `type = "none"`.
 |---|---|---|
 | `"none"` *(default)* | — | No authentication. |
 | `"basic"` | `user` (string, required), `password` (string, required) | HTTP Basic authentication. |
-| `"tls-client"` | `cert-file` (path, required), `key-file` (path, required) | TLS client certificate authentication using PEM-encoded certificate (chain) and private key files. The key may be RSA, ECDSA (P-256, P-384 or P-521) or Ed25519. |
+| `"tls-client"` | `cert-file` (path, required), `key-file` (path, required) | TLS client certificate authentication using PEM-encoded certificate (chain) and private key files, in any format OpenSSL can read. |
 
 ```toml
 [profiles.basic-example]
@@ -104,8 +104,8 @@ exp = 2.0
 
 ### `[profiles.<name>.tls-trust-store]`
 
-Optional. When omitted, the client trusts the bundled Mozilla root CA set
-(`webpki-roots`).
+Optional. When omitted, the client trusts the CA certificates of the
+operating system. When set, only the certificates in the file are trusted.
 
 | Field | Type | Default | Description |
 |---|---|---|---|

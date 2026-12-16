@@ -57,7 +57,7 @@ jobs:
           build-args: |
             VERSION=${{ github.ref_name }}
             REVISION=${{ github.sha }}
-          # arm64 is disabled until the aws-lc-rs build is verified on that platform.
+          # arm64 is disabled until the image has been verified on that platform.
           platforms: linux/amd64
           push: true
           pull: true
@@ -88,7 +88,7 @@ jobs:
           build-args: |
             VERSION=dev
             REVISION=${{ github.sha }}
-          # arm64 is disabled until the aws-lc-rs build is verified on that platform.
+          # arm64 is disabled until the image has been verified on that platform.
           platforms: linux/amd64
           push: true
           pull: true

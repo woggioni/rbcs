@@ -2,7 +2,7 @@
 //! handling.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::pin::Pin;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -11,11 +11,12 @@ use http_body_util::{BodyExt, Full};
 use hyper::header::{AUTHORIZATION, CONTENT_TYPE};
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use rustls::RootCertStore;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+use openssl::pkey::{PKey, PKeyRef, Private};
+use openssl::ssl::{Ssl, SslConnector, SslMethod};
+use openssl::x509::{X509, X509Ref};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio_rustls::TlsConnector;
+use tokio_openssl::SslStream;
 
 use rbcs_common::bytesize::ByteSize;
 use rbcs_common::config::{
@@ -257,16 +258,21 @@ async fn basic_authentication_and_roles() {
 
 struct TestCertificates {
     directory: std::path::PathBuf,
-    ca_pem: Vec<u8>,
     server_cert_file: std::path::PathBuf,
     server_key_file: std::path::PathBuf,
+    /// The generated CA followed by the SHA3-512 fixture CA.
     client_ca_file: std::path::PathBuf,
-    client_cert: CertificateDer<'static>,
-    client_key: PrivateKeyDer<'static>,
-    /// The same client identity with a P-521 key.
-    client_cert_p521: CertificateDer<'static>,
-    client_key_p521: PrivateKeyDer<'static>,
+    client_cert: X509,
+    client_key: PKey<Private>,
 }
+
+/// A P-521 client identity whose certificate is signed with
+/// `ecdsa_with_SHA3-512`, which rcgen cannot produce. It was created with
+/// OpenSSL from two P-521 keys: a self-signed CA, and a client certificate
+/// issued with `openssl x509 -req -sha3-512`.
+const SHA3_512_CA_PEM: &str = include_str!("fixtures/p521-sha3-512/ca.pem");
+const SHA3_512_CLIENT_CERT_PEM: &str = include_str!("fixtures/p521-sha3-512/client.pem");
+const SHA3_512_CLIENT_KEY_PEM: &str = include_str!("fixtures/p521-sha3-512/client.key");
 
 fn generate_certificates() -> TestCertificates {
     use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair};
@@ -301,15 +307,7 @@ fn generate_certificates() -> TestCertificates {
         .push(DnType::OrganizationName, "writers");
     let client_key = KeyPair::generate().unwrap();
     let client_certificate = client_params
-        .clone()
         .signed_by(&client_key, &ca_certificate, &ca_key)
-        .unwrap();
-
-    // The retired Java server accepted P-521 client keys, which `ring` can
-    // neither sign with nor verify.
-    let client_key_p521 = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P521_SHA512).unwrap();
-    let client_certificate_p521 = client_params
-        .signed_by(&client_key_p521, &ca_certificate, &ca_key)
         .unwrap();
 
     let server_cert_file = directory.join("server.pem");
@@ -317,37 +315,77 @@ fn generate_certificates() -> TestCertificates {
     let client_ca_file = directory.join("ca.pem");
     std::fs::write(&server_cert_file, server_certificate.pem()).unwrap();
     std::fs::write(&server_key_file, server_key.serialize_pem()).unwrap();
-    std::fs::write(&client_ca_file, ca_certificate.pem()).unwrap();
+    std::fs::write(
+        &client_ca_file,
+        format!("{}{SHA3_512_CA_PEM}", ca_certificate.pem()),
+    )
+    .unwrap();
 
     TestCertificates {
         directory,
-        ca_pem: ca_certificate.pem().into_bytes(),
         server_cert_file,
         server_key_file,
         client_ca_file,
-        client_cert: CertificateDer::from(client_certificate.der().to_vec()),
-        client_key: PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(client_key.serialize_der())),
-        client_cert_p521: CertificateDer::from(client_certificate_p521.der().to_vec()),
-        client_key_p521: PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
-            client_key_p521.serialize_der(),
-        )),
+        client_cert: X509::from_pem(client_certificate.pem().as_bytes()).unwrap(),
+        client_key: PKey::private_key_from_pem(client_key.serialize_pem().as_bytes()).unwrap(),
     }
+}
+
+fn sha3_512_identity() -> (X509, PKey<Private>) {
+    (
+        X509::from_pem(SHA3_512_CLIENT_CERT_PEM.as_bytes()).unwrap(),
+        PKey::private_key_from_pem(SHA3_512_CLIENT_KEY_PEM.as_bytes()).unwrap(),
+    )
+}
+
+/// An identity issued by a CA the server does not trust.
+fn untrusted_identity() -> (X509, PKey<Private>) {
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+
+    let mut ca_params = CertificateParams::new(Vec::new()).unwrap();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca_key = KeyPair::generate().unwrap();
+    let ca = ca_params.self_signed(&ca_key).unwrap();
+    let key = KeyPair::generate().unwrap();
+    let params = CertificateParams::new(vec!["rbcs-client".to_string()]).unwrap();
+    let certificate = params.signed_by(&key, &ca, &ca_key).unwrap();
+    (
+        X509::from_pem(certificate.pem().as_bytes()).unwrap(),
+        PKey::private_key_from_pem(key.serialize_pem().as_bytes()).unwrap(),
+    )
+}
+
+/// A client connection setup that trusts the test CAs and optionally presents
+/// an identity.
+fn client_ssl(
+    certificates: &TestCertificates,
+    identity: Option<(&X509Ref, &PKeyRef<Private>)>,
+) -> Ssl {
+    let mut builder = SslConnector::builder(SslMethod::tls()).unwrap();
+    builder.set_ca_file(&certificates.client_ca_file).unwrap();
+    if let Some((certificate, key)) = identity {
+        builder.set_certificate(certificate).unwrap();
+        builder.set_private_key(key).unwrap();
+        builder.check_private_key().unwrap();
+    }
+    builder
+        .build()
+        .configure()
+        .unwrap()
+        .into_ssl("localhost")
+        .unwrap()
 }
 
 async fn tls_request(
     address: SocketAddr,
-    client_config: Arc<rustls::ClientConfig>,
+    ssl: Ssl,
     method: Method,
     path: &str,
     body: impl Into<Bytes>,
 ) -> TestResponse {
     let stream = TcpStream::connect(address).await.expect("connect");
-    let connector = TlsConnector::from(client_config);
-    let server_name = ServerName::try_from("localhost").unwrap();
-    let tls = connector
-        .connect(server_name, stream)
-        .await
-        .expect("TLS handshake");
+    let mut tls = SslStream::new(ssl, stream).expect("TLS setup");
+    Pin::new(&mut tls).connect().await.expect("TLS handshake");
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
         .await
         .expect("handshake");
@@ -357,22 +395,19 @@ async fn tls_request(
     send(&mut sender, method, path, body, &[]).await
 }
 
-fn client_tls_config(
-    ca_pem: &[u8],
-    identity: Option<(CertificateDer<'static>, PrivateKeyDer<'static>)>,
-) -> Arc<rustls::ClientConfig> {
-    let mut roots = RootCertStore::empty();
-    for certificate in rustls_pemfile::certs(&mut &ca_pem[..]) {
-        roots.add(certificate.unwrap()).unwrap();
-    }
-    let builder = rustls::ClientConfig::builder().with_root_certificates(roots);
-    let config = match identity {
-        Some((certificate, key)) => builder
-            .with_client_auth_cert(vec![certificate], key)
-            .unwrap(),
-        None => builder.with_no_client_auth(),
-    };
-    Arc::new(config)
+/// Sends one bare request over TLS and returns how many response bytes
+/// arrived, or zero when the connection fails at any point.
+async fn tls_exchange(
+    address: SocketAddr,
+    ssl: Ssl,
+) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
+    let stream = TcpStream::connect(address).await?;
+    let mut tls = SslStream::new(ssl, stream)?;
+    Pin::new(&mut tls).connect().await?;
+    tls.write_all(b"GET /key HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await?;
+    let mut response = [0u8; 1];
+    Ok(tls.read(&mut response).await?)
 }
 
 #[tokio::test]
@@ -411,10 +446,10 @@ async fn tls_client_certificate_authentication() {
 
     // Without a client certificate the request is anonymous (and not allowed
     // to write).
-    let anonymous_client = client_tls_config(&certificates.ca_pem, None);
+    let anonymous = client_ssl(&certificates, None);
     let response = tls_request(
         address,
-        anonymous_client,
+        anonymous,
         Method::PUT,
         "/key",
         Bytes::from_static(b"value"),
@@ -423,16 +458,13 @@ async fn tls_client_certificate_authentication() {
     assert_eq!(response.status, StatusCode::FORBIDDEN);
 
     // With the client certificate the writer role is granted.
-    let authenticated_client = client_tls_config(
-        &certificates.ca_pem,
-        Some((
-            certificates.client_cert.clone(),
-            certificates.client_key.clone_key(),
-        )),
+    let authenticated = client_ssl(
+        &certificates,
+        Some((&certificates.client_cert, &certificates.client_key)),
     );
     let response = tls_request(
         address,
-        authenticated_client,
+        authenticated,
         Method::PUT,
         "/key",
         Bytes::from_static(b"value"),
@@ -440,23 +472,35 @@ async fn tls_client_certificate_authentication() {
     .await;
     assert_eq!(response.status, StatusCode::CREATED);
 
-    // A client key on P-521 is offered a matching signature scheme as well.
-    let p521_client = client_tls_config(
-        &certificates.ca_pem,
-        Some((
-            certificates.client_cert_p521.clone(),
-            certificates.client_key_p521.clone_key(),
-        )),
-    );
+    // The same holds for a P-521 key whose certificate is signed with
+    // SHA3-512.
+    let (cert, key) = sha3_512_identity();
     let response = tls_request(
         address,
-        p521_client,
+        client_ssl(&certificates, Some((&cert, &key))),
         Method::PUT,
         "/key",
         Bytes::from_static(b"value"),
     )
     .await;
     assert_eq!(response.status, StatusCode::CREATED);
+
+    // The same exchange succeeds with a trusted certificate, which keeps the
+    // next assertion honest.
+    let trusted = client_ssl(
+        &certificates,
+        Some((&certificates.client_cert, &certificates.client_key)),
+    );
+    assert!(tls_exchange(address, trusted).await.unwrap() > 0);
+
+    // A certificate issued by a CA the server does not trust is refused. In
+    // TLS 1.3 that verdict reaches the client only after its own side of the
+    // handshake finished, so it shows as the absence of any response.
+    let (cert, key) = untrusted_identity();
+    let received = tls_exchange(address, client_ssl(&certificates, Some((&cert, &key))))
+        .await
+        .unwrap_or(0);
+    assert_eq!(received, 0, "the server answered an untrusted certificate");
 
     server.shutdown().await.unwrap();
     let _ = std::fs::remove_dir_all(&certificates.directory);

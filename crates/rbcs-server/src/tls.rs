@@ -1,94 +1,76 @@
-//! TLS support based on rustls.
+//! TLS support based on OpenSSL.
 //!
 //! Certificates and keys are read from PEM files. When a client CA file is
-//! configured, client certificates are requested and verified; they can be
-//! required with `require-client-certificate = true`.
+//! configured, client certificates are requested and verified against it;
+//! they can be required with `require-client-certificate = true`.
 
 use std::io;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 
-use rustls::RootCertStore;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::server::WebPkiClientVerifier;
-use tokio_rustls::TlsAcceptor;
+use openssl::error::ErrorStack;
+use openssl::ssl::{SslAcceptor, SslContext, SslFiletype, SslMethod, SslVerifyMode};
+use openssl::stack::Stack;
+use openssl::x509::{X509, X509Name};
 
 use rbcs_common::config::TlsConfig;
 
 #[derive(Debug, thiserror::Error)]
 pub enum TlsError {
     #[error("failed to read TLS file '{}': {source}", path.display())]
-    Read {
-        path: std::path::PathBuf,
-        source: io::Error,
-    },
+    Read { path: PathBuf, source: io::Error },
     #[error("invalid TLS configuration: {0}")]
     Invalid(String),
 }
 
-/// Builds a TLS acceptor from the server configuration.
-pub fn build_acceptor(config: &TlsConfig) -> Result<TlsAcceptor, TlsError> {
-    rbcs_common::tls::install_crypto_provider();
-    let certificates = read_certificates(&config.cert_file)?;
-    if certificates.is_empty() {
-        return Err(TlsError::Invalid(format!(
-            "no certificates found in '{}'",
-            config.cert_file.display()
-        )));
+/// Builds the server TLS context from the configuration.
+pub fn build_context(config: &TlsConfig) -> Result<SslContext, TlsError> {
+    read(&config.cert_file)?;
+    read(&config.key_file)?;
+
+    let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).map_err(invalid)?;
+    builder
+        .set_certificate_chain_file(&config.cert_file)
+        .map_err(invalid)?;
+    builder
+        .set_private_key_file(&config.key_file, SslFiletype::PEM)
+        .map_err(invalid)?;
+    builder.check_private_key().map_err(invalid)?;
+
+    if let Some(client_ca_file) = &config.client_ca_file {
+        builder.set_ca_file(client_ca_file).map_err(invalid)?;
+        builder.set_client_ca_list(ca_names(client_ca_file)?);
+        builder.set_verify(if config.require_client_certificate {
+            SslVerifyMode::PEER | SslVerifyMode::FAIL_IF_NO_PEER_CERT
+        } else {
+            SslVerifyMode::PEER
+        });
     }
-    let key = read_private_key(&config.key_file)?;
-    let builder = rustls::ServerConfig::builder();
-    let server_config = match &config.client_ca_file {
-        Some(client_ca_file) => {
-            let mut roots = RootCertStore::empty();
-            for certificate in read_certificates(client_ca_file)? {
-                roots
-                    .add(certificate)
-                    .map_err(|error| TlsError::Invalid(format!("invalid client CA: {error}")))?;
-            }
-            let verifier_builder = if config.require_client_certificate {
-                WebPkiClientVerifier::builder(Arc::new(roots)).build()
-            } else {
-                WebPkiClientVerifier::builder(Arc::new(roots))
-                    .allow_unauthenticated()
-                    .build()
-            };
-            let verifier = verifier_builder
-                .map_err(|error| TlsError::Invalid(format!("invalid client CA: {error}")))?;
-            builder.with_client_cert_verifier(verifier)
-        }
-        None => builder.with_no_client_auth(),
-    };
-    let server_config = server_config
-        .with_single_cert(certificates, key)
-        .map_err(|error| TlsError::Invalid(format!("invalid certificate/key pair: {error}")))?;
-    Ok(TlsAcceptor::from(Arc::new(server_config)))
+
+    Ok(builder.build().into_context())
 }
 
-fn read_certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>, TlsError> {
-    let file = std::fs::File::open(path).map_err(|source| TlsError::Read {
+/// OpenSSL reports unreadable files as obscure error stacks, so they are read
+/// first to get an error message with the path in it.
+fn read(path: &Path) -> Result<Vec<u8>, TlsError> {
+    std::fs::read(path).map_err(|source| TlsError::Read {
         path: path.to_path_buf(),
         source,
-    })?;
-    let mut reader = io::BufReader::new(file);
-    rustls_pemfile::certs(&mut reader)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|source| TlsError::Read {
-            path: path.to_path_buf(),
-            source,
-        })
+    })
 }
 
-fn read_private_key(path: &Path) -> Result<PrivateKeyDer<'static>, TlsError> {
-    let file = std::fs::File::open(path).map_err(|source| TlsError::Read {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let mut reader = io::BufReader::new(file);
-    rustls_pemfile::private_key(&mut reader)
-        .map_err(|source| TlsError::Read {
-            path: path.to_path_buf(),
-            source,
-        })?
-        .ok_or_else(|| TlsError::Invalid(format!("no private key found in '{}'", path.display())))
+/// Subject names of the CAs in `path`. They are advertised in the
+/// certificate request so that clients holding several identities pick one
+/// this server can verify.
+fn ca_names(path: &Path) -> Result<Stack<X509Name>, TlsError> {
+    let pem = read(path)?;
+    let mut names = Stack::new().map_err(invalid)?;
+    for certificate in X509::stack_from_pem(&pem).map_err(invalid)? {
+        let name = certificate.subject_name().to_owned().map_err(invalid)?;
+        names.push(name).map_err(invalid)?;
+    }
+    Ok(names)
+}
+
+fn invalid(error: ErrorStack) -> TlsError {
+    TlsError::Invalid(error.to_string())
 }

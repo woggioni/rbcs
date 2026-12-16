@@ -32,21 +32,20 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 ipnet.workspace = true
+openssl.workspace = true
 path-clean.workspace = true
 pin-project-lite = "0.2"
 postcard.workspace = true
 rand.workspace = true
 regex.workspace = true
-rustls.workspace = true
-rustls-pemfile.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tokio-rustls.workspace = true
+tokio-openssl.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 x509-cert = "0.2"
 x509-parser.workspace = true
 
 [dev-dependencies]
-rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs", "pem"] }
+rcgen = "0.13"

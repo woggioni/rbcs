@@ -35,7 +35,6 @@ pub struct S3Client {
 
 impl S3Client {
     pub fn new(config: &S3CacheConfig) -> Result<Self, ConfigError> {
-        rbcs_common::tls::install_crypto_provider();
         if config.bucket.trim().is_empty() {
             return Err(ConfigError::Validation(
                 "s3 cache 'bucket' must not be empty".to_string(),

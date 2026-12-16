@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hyper::StatusCode;
-use rustls::pki_types::CertificateDer;
 
 use rbcs_api::CacheBackend;
 use rbcs_common::config::ServerConfig;
@@ -20,9 +19,9 @@ pub struct ConnectionInfo {
     /// Client address; the proxy-protocol address when a trusted proxy
     /// forwarded the connection.
     pub peer: SocketAddr,
-    /// Certificate chain presented by the client, when TLS is enabled and the
-    /// client sent one.
-    pub client_cert: Option<Vec<CertificateDer<'static>>>,
+    /// DER-encoded certificate chain presented by the client, leaf first,
+    /// when TLS is enabled and the client sent one.
+    pub client_cert: Option<Vec<Vec<u8>>>,
     /// Whether the connection is protected by TLS.
     pub tls: bool,
 }

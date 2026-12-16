@@ -27,8 +27,6 @@ fn parse_duration(input: &str) -> Result<Duration, String> {
 }
 
 fn main() -> anyhow::Result<()> {
-    // Must precede the OTLP exporter, which builds an HTTP client.
-    rbcs_common::tls::install_crypto_provider();
     let cli = Cli::parse();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

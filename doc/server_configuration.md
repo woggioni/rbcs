@@ -239,11 +239,17 @@ max-age = "7d"
 Optional. When absent, the server speaks plain HTTP. Certificates and keys must
 be PEM-encoded.
 
-TLS is provided by rustls with the AWS-LC crypto provider. Server keys and
-client certificates may use RSA, ECDSA on P-256, P-384 or P-521, or Ed25519.
-This matters for mutual TLS: the server only asks the client for signature
-schemes it can verify, and strict clients such as the JDK refuse to sign with
-a key on any other curve.
+TLS is provided by OpenSSL. Private keys, server certificates and client
+certificate chains may use any key type, curve and signature algorithm that
+OpenSSL accepts at its default security level, for example ECDSA on P-256,
+P-384 or P-521, Ed25519 and RSA of at least 2048 bits, signed with SHA-2 or
+SHA-3. SHA-1 and SHA-224 signatures and smaller RSA keys are refused. TLS 1.2
+is the minimum protocol version.
+
+A client chain that is refused ends the handshake with an alert such as
+`unknown_ca`. The reason is only logged at debug level
+(`RUST_LOG=rbcs_server=debug`) as
+`connection failed: TLS handshake failed: … certificate verify failed …`.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
