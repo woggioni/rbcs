@@ -355,12 +355,12 @@ fn untrusted_identity() -> (X509, PKey<Private>) {
     )
 }
 
-/// A client connection setup that trusts the test CAs and optionally presents
-/// an identity.
-fn client_ssl(
+/// A client context that trusts the test CAs and optionally presents an
+/// identity.
+fn client_connector(
     certificates: &TestCertificates,
     identity: Option<(&X509Ref, &PKeyRef<Private>)>,
-) -> Ssl {
+) -> SslConnector {
     let mut builder = SslConnector::builder(SslMethod::tls()).unwrap();
     builder.set_ca_file(&certificates.client_ca_file).unwrap();
     if let Some((certificate, key)) = identity {
@@ -368,8 +368,16 @@ fn client_ssl(
         builder.set_private_key(key).unwrap();
         builder.check_private_key().unwrap();
     }
-    builder
-        .build()
+    builder.build()
+}
+
+/// A client connection setup that trusts the test CAs and optionally presents
+/// an identity.
+fn client_ssl(
+    certificates: &TestCertificates,
+    identity: Option<(&X509Ref, &PKeyRef<Private>)>,
+) -> Ssl {
+    client_connector(certificates, identity)
         .configure()
         .unwrap()
         .into_ssl("localhost")
@@ -501,6 +509,66 @@ async fn tls_client_certificate_authentication() {
         .await
         .unwrap_or(0);
     assert_eq!(received, 0, "the server answered an untrusted certificate");
+
+    server.shutdown().await.unwrap();
+    let _ = std::fs::remove_dir_all(&certificates.directory);
+}
+
+#[tokio::test]
+async fn tls_session_resumption_with_client_certificate() {
+    let certificates = generate_certificates();
+    let mut config = base_config(memory_cache());
+    config.tls = Some(TlsConfig {
+        cert_file: certificates.server_cert_file.clone(),
+        key_file: certificates.server_key_file.clone(),
+        client_ca_file: Some(certificates.client_ca_file.clone()),
+        require_client_certificate: true,
+    });
+    let server = start(config).await;
+    let address = server.local_addr();
+
+    let connector = client_connector(
+        &certificates,
+        Some((&certificates.client_cert, &certificates.client_key)),
+    );
+
+    let first_ssl = connector
+        .configure()
+        .unwrap()
+        .into_ssl("localhost")
+        .unwrap();
+    let mut first = SslStream::new(first_ssl, TcpStream::connect(address).await.unwrap()).unwrap();
+    Pin::new(&mut first)
+        .connect()
+        .await
+        .expect("initial TLS handshake");
+    first
+        .write_all(b"GET /key HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    let _ = first.read_to_end(&mut response).await;
+    let session = first.ssl().session().expect("client session").to_owned();
+    let _ = first.shutdown().await;
+    drop(first);
+
+    let mut second_ssl = connector
+        .configure()
+        .unwrap()
+        .into_ssl("localhost")
+        .unwrap();
+    // SAFETY: the session was created by this `SslContext`.
+    unsafe { second_ssl.set_session(&session).unwrap() };
+    let mut second =
+        SslStream::new(second_ssl, TcpStream::connect(address).await.unwrap()).unwrap();
+    Pin::new(&mut second)
+        .connect()
+        .await
+        .expect("TLS handshake with resumed session");
+    assert!(
+        second.ssl().session_reused(),
+        "the server did not resume the client session"
+    );
 
     server.shutdown().await.unwrap();
     let _ = std::fs::remove_dir_all(&certificates.directory);

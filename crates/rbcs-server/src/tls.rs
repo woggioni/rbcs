@@ -28,6 +28,9 @@ pub fn build_context(config: &TlsConfig) -> Result<SslContext, TlsError> {
     read(&config.key_file)?;
 
     let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).map_err(invalid)?;
+    // OpenSSL refuses to resume sessions established with client certificates
+    // when the server has no session ID context.
+    builder.set_session_id_context(b"rbcs").map_err(invalid)?;
     builder
         .set_certificate_chain_file(&config.cert_file)
         .map_err(invalid)?;
