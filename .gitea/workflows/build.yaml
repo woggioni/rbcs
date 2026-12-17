@@ -70,8 +70,9 @@ jobs:
           build-args: |
             VERSION=${{ github.ref_name }}
             REVISION=${{ github.sha }}
-          # arm64 is disabled until the image has been verified on that platform.
-          platforms: linux/amd64
+          platforms: |
+            linux/amd64
+            linux/arm64
           push: true
           pull: true
           tags: |
@@ -101,7 +102,6 @@ jobs:
           build-args: |
             VERSION=dev
             REVISION=${{ github.sha }}
-          # arm64 is disabled until the image has been verified on that platform.
           platforms: linux/amd64
           push: true
           pull: true
