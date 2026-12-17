@@ -12,7 +12,7 @@ build times for local and CI environments.
 
 **Key features:**
 
-- Support for both Gradle and Maven build environments
+- Works with the Gradle build cache, the Maven build cache extension and sccache
 - Pluggable storage backends: in-memory, disk-backed, Redis, memcached and S3
 - Flexible authentication: HTTP basic, TLS client certificates, or a client
   certificate subject DN forwarded by a reverse proxy
@@ -83,6 +83,33 @@ Configure the Maven build cache extension with the RBCS URL:
     <url>https://rbcs.example.com/</url>
 </remote>
 ```
+
+### sccache
+
+sccache can use RBCS as its WebDAV storage. `SCCACHE_WEBDAV_DISABLE_CREATE_DIR`
+is required: without it, sccache sends a `PROPFIND` request before every write,
+RBCS answers `405`, and sccache treats the cache as read-only, so nothing is
+ever stored. The only symptom is `Cache write errors` in `sccache --show-stats`.
+
+```bash
+export SCCACHE_WEBDAV_ENDPOINT="https://rbcs.example.com/"
+export SCCACHE_WEBDAV_DISABLE_CREATE_DIR=true
+# Optional: HTTP basic authentication
+export SCCACHE_WEBDAV_USERNAME="build-cache-user"
+export SCCACHE_WEBDAV_PASSWORD="some-complicated-password"
+```
+
+When RBCS serves the cache under a `path` prefix, include it in the endpoint
+URL (for example `https://rbcs.example.com/cache`). The user needs the `reader`
+and `writer` roles. sccache verifies the server certificate against the
+operating system trust store, so a private CA must be installed there.
+
+sccache cannot present TLS client certificates, so `authentication.type` must
+be `"none"` or `"basic"`; sccache's bearer token option is not accepted by RBCS.
+Cache entries larger than `connection.max-request-size` (64 MiB by default)
+are rejected with `413`.
+
+Tested with sccache 0.19.0.
 
 ## Server configuration
 
