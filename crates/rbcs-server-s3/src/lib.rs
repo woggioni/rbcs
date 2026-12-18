@@ -39,7 +39,7 @@ use rbcs_common::digest;
 mod client;
 pub mod sigv4;
 
-use client::{EXPIRES_METADATA, S3Client, STREAM_CHUNK_SIZE};
+use client::{EXPIRES_METADATA, S3Client, STREAM_CHUNK_SIZE, error_chain};
 
 const ERROR_BODY_LIMIT: usize = 1024;
 const DRAIN_LIMIT: usize = 64 * 1024;
@@ -117,11 +117,11 @@ impl S3Backend {
                     if status.is_success() {
                         let _ = drain_response(response).await;
                     } else {
-                        let body = read_error_body(response).await;
+                        let description = describe_error(response).await;
                         debug!(
                             key = %key,
                             status = status.as_u16(),
-                            "failed to delete expired entry from S3: {body}"
+                            "failed to delete expired entry from S3: {description}"
                         );
                     }
                 }
@@ -230,7 +230,8 @@ impl S3Backend {
                         }
                         Some(Err(error)) => {
                             return Err(CacheError::backend(format!(
-                                "failed to read S3 object '{object_key}': {error}"
+                                "S3 GET of object '{object_key}' returned status {status} but the body could not be read: {}",
+                                error_chain(&error)
                             )));
                         }
                         None => {
@@ -269,12 +270,10 @@ impl S3Backend {
                     body,
                 }))
             }
-            other => {
-                let error_body = read_error_body(response).await;
-                Err(CacheError::backend(format!(
-                    "S3 rejected GET of object '{object_key}' with status {other}: {error_body}"
-                )))
-            }
+            _ => Err(CacheError::backend(format!(
+                "S3 GET of object '{object_key}' failed with {}",
+                describe_error(response).await
+            ))),
         }
     }
 
@@ -301,16 +300,17 @@ impl S3Backend {
             guard.remove().await;
             drained.map_err(|error| {
                 CacheError::backend(format!(
-                    "S3 PUT response for object '{object_key}' failed: {error}"
+                    "S3 PUT of object '{object_key}' returned status {status} but the response could not be read: {}",
+                    error_chain(&error)
                 ))
             })?;
             debug!(key = %key, object_key = %object_key, "stored key in S3");
             Ok(())
         } else {
-            let error_body = read_error_body(response).await;
+            let description = describe_error(response).await;
             guard.remove().await;
             Err(CacheError::backend(format!(
-                "S3 rejected PUT of object '{object_key}' with status {status}: {error_body}"
+                "S3 PUT of object '{object_key}' failed with {description}"
             )))
         }
     }
@@ -467,6 +467,29 @@ async fn read_error_body(response: Response) -> String {
         }
     }
     String::from_utf8_lossy(&body).into_owned()
+}
+
+/// Reads the start of a failed response and describes it: the HTTP status,
+/// the S3 `<Code>`/`<Message>` when the body is an S3 error document, and
+/// the raw body either way.
+async fn describe_error(response: Response) -> String {
+    let status = response.status();
+    let body = read_error_body(response).await;
+    match (xml_text(&body, "Code"), xml_text(&body, "Message")) {
+        (Some(code), Some(message)) => {
+            format!("status {status} ({code}): {message}; response body: {body}")
+        }
+        (Some(code), None) => format!("status {status} ({code}); response body: {body}"),
+        _ => format!("status {status}; response body: {body}"),
+    }
+}
+
+/// Extracts the text of a simple `<tag>text</tag>` element, if present.
+fn xml_text(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let rest = xml.get(xml.find(&open)? + open.len()..)?;
+    let end = rest.find(&format!("</{tag}>"))?;
+    Some(rest[..end].to_owned())
 }
 
 /// Drains small responses so the underlying keep-alive connection returns to
