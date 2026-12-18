@@ -609,8 +609,7 @@ async fn s3_failure_becomes_cache_error() {
     let error = backend
         .put("key", CacheValueMetadata::default(), byte_stream(vec![1]))
         .await
-        .err()
-        .expect("expected error");
+        .expect_err("expected error");
     let message = error.to_string();
     assert!(
         matches!(error, CacheError::Backend(_))
@@ -645,8 +644,7 @@ async fn connection_dropped_by_s3_fails_and_pool_recovers() {
     let put_err = backend
         .put("key", CacheValueMetadata::default(), byte_stream(vec![1]))
         .await
-        .err()
-        .expect("expected truncated PUT response to fail");
+        .expect_err("expected truncated PUT response to fail");
     assert!(
         put_err
             .to_string()
