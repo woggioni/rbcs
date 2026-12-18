@@ -189,10 +189,17 @@ async fn handle_request(state: Arc<StubState>, request: Request<Incoming>) -> Re
     };
 
     if state.truncate_next_response.swap(false, Ordering::SeqCst) {
-        let body = StreamBody::new(stream::iter(vec![
-            Ok(Frame::data(Bytes::from(vec![0u8; 10]))),
-            Err(std::io::Error::other("truncated response")),
-        ]));
+        // The pause before the failure lets the client receive the response
+        // head and the first chunk, so the truncation surfaces as a body
+        // error instead of a connection abort.
+        let body = StreamBody::new(
+            stream::once(async { Ok(Frame::data(Bytes::from(vec![0u8; 4]))) }).chain(stream::once(
+                async {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    Err(std::io::Error::other("truncated response"))
+                },
+            )),
+        );
         return Response::builder()
             .status(StatusCode::OK)
             .header(CONTENT_LENGTH, "1000")
@@ -296,8 +303,9 @@ fn verify_signature(
 }
 
 fn xml_error(status: StatusCode, code: &str) -> Response<StubBody> {
-    let body =
-        format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>{code}</Code></Error>");
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>{code}</Code><Message>stub error message</Message></Error>"
+    );
     Response::builder()
         .status(status)
         .header(CONTENT_LENGTH, body.len().to_string())
@@ -592,8 +600,21 @@ async fn s3_failure_becomes_cache_error() {
     let message = error.to_string();
     assert!(
         matches!(error, CacheError::Backend(_))
-            && message.contains("500")
-            && message.contains("InternalError"),
+            && message.contains(
+                "S3 GET of object 'key' failed with status 500 Internal Server Error (InternalError): stub error message"
+            ),
+        "unexpected error: {message}"
+    );
+
+    let error = backend
+        .put("key", CacheValueMetadata::default(), byte_stream(vec![1]))
+        .await
+        .err()
+        .expect("expected error");
+    let message = error.to_string();
+    assert!(
+        matches!(error, CacheError::Backend(_))
+            && message.contains("S3 PUT of object 'key' failed with status 500"),
         "unexpected error: {message}"
     );
 }
@@ -623,14 +644,26 @@ async fn connection_dropped_by_s3_fails_and_pool_recovers() {
 
     let put_err = backend
         .put("key", CacheValueMetadata::default(), byte_stream(vec![1]))
-        .await;
-    assert!(put_err.is_err(), "expected truncated PUT response to fail");
+        .await
+        .err()
+        .expect("expected truncated PUT response to fail");
+    assert!(
+        put_err
+            .to_string()
+            .contains("returned status 200 OK but the response could not be read"),
+        "unexpected error: {put_err}"
+    );
 
     stub.state
         .truncate_next_response
         .store(true, Ordering::SeqCst);
-    let get_err = backend.get("key").await;
-    assert!(get_err.is_err(), "expected truncated GET response to fail");
+    let get_err = backend.get("key").await.err().expect("expected error");
+    assert!(
+        get_err
+            .to_string()
+            .contains("returned status 200 OK but the body could not be read"),
+        "unexpected error: {get_err}"
+    );
 
     let content = deterministic_bytes(10_000);
     backend
@@ -713,6 +746,39 @@ async fn oversized_body_preserves_content_too_large() {
         .unwrap_err();
     assert!(error.is_content_too_large(), "got: {error}");
     assert!(stub.state.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn unreachable_s3_reports_no_response_and_the_cause() {
+    // Bind and drop a listener to obtain a port with nothing listening on it.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+
+    let config = S3CacheConfig {
+        bucket: BUCKET.to_string(),
+        region: REGION.to_string(),
+        endpoint: Some(format!("http://{addr}")),
+        access_key: ACCESS_KEY.to_string(),
+        secret_key: SECRET_KEY.to_string(),
+        key_prefix: None,
+        digest: None,
+        max_age: Duration::from_secs(3600),
+        enable_compression: true,
+        compression_level: -1,
+        max_connections: 1,
+        connection_timeout: Duration::from_secs(5),
+    };
+    let backend = S3Backend::new(&config).unwrap();
+
+    let error = backend.get("key").await.err().expect("expected error");
+    let message = error.to_string();
+    assert!(
+        matches!(error, CacheError::Backend(_))
+            && message.contains("without an HTTP response")
+            && message.contains("Connection refused"),
+        "unexpected error: {message}"
+    );
 }
 
 #[tokio::test]

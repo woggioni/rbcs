@@ -163,6 +163,21 @@ impl S3Client {
         Ok(builder.header(AUTHORIZATION, authorization))
     }
 
+    /// Sends a prepared request. Transport failures are reported with the full
+    /// cause chain and an explicit note that S3 returned no HTTP response.
+    async fn send(
+        request: reqwest::RequestBuilder,
+        operation: &str,
+        object_key: &str,
+    ) -> Result<Response, CacheError> {
+        request.send().await.map_err(|error| {
+            CacheError::backend(format!(
+                "S3 {operation} of object '{object_key}' failed without an HTTP response: {}",
+                error_chain(&error)
+            ))
+        })
+    }
+
     /// Sends a signed `GET` request, returning the response along with the
     /// semaphore permit that must stay held while reading the response stream.
     pub async fn get(
@@ -170,13 +185,8 @@ impl S3Client {
         object_key: &str,
     ) -> Result<(Response, OwnedSemaphorePermit), CacheError> {
         let permit = self.acquire_permit().await?;
-        let response = self
-            .build_request(Method::GET, object_key, EMPTY_SHA256, &[])?
-            .send()
-            .await
-            .map_err(|error| {
-                CacheError::backend(format!("S3 GET of object '{object_key}' failed: {error}"))
-            })?;
+        let request = self.build_request(Method::GET, object_key, EMPTY_SHA256, &[])?;
+        let response = Self::send(request, "GET", object_key).await?;
         Ok((response, permit))
     }
 
@@ -191,7 +201,7 @@ impl S3Client {
     ) -> Result<(Response, OwnedSemaphorePermit), CacheError> {
         let permit = self.acquire_permit().await?;
         let body = Body::wrap_stream(ReaderStream::with_capacity(file, STREAM_CHUNK_SIZE));
-        let response = self
+        let request = self
             .build_request(
                 Method::PUT,
                 object_key,
@@ -199,12 +209,8 @@ impl S3Client {
                 &[(EXPIRES_METADATA, expires)],
             )?
             .header(CONTENT_LENGTH, content_length)
-            .body(body)
-            .send()
-            .await
-            .map_err(|error| {
-                CacheError::backend(format!("S3 PUT of object '{object_key}' failed: {error}"))
-            })?;
+            .body(body);
+        let response = Self::send(request, "PUT", object_key).await?;
         Ok((response, permit))
     }
 
@@ -214,15 +220,21 @@ impl S3Client {
         object_key: &str,
     ) -> Result<(Response, OwnedSemaphorePermit), CacheError> {
         let permit = self.acquire_permit().await?;
-        let response = self
-            .build_request(Method::DELETE, object_key, EMPTY_SHA256, &[])?
-            .send()
-            .await
-            .map_err(|error| {
-                CacheError::backend(format!(
-                    "S3 DELETE of object '{object_key}' failed: {error}"
-                ))
-            })?;
+        let request = self.build_request(Method::DELETE, object_key, EMPTY_SHA256, &[])?;
+        let response = Self::send(request, "DELETE", object_key).await?;
         Ok((response, permit))
     }
+}
+
+/// Formats `error` plus every cause linked through `source()`, since reqwest's
+/// own `Display` hides the underlying reason (connection refused, timeouts...).
+pub(crate) fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
 }
