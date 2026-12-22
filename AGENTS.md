@@ -55,7 +55,8 @@ cargo test -p rbcs-common shipped_examples     # example configs stay valid
 
 Tests are integration-style: they start real servers on ephemeral ports and
 drive them with hyper/reqwest clients. TLS tests generate certificates with
-`rcgen`; the memcache backend is tested against an in-process mock server.
+`rcgen`; the memcache and Redis backends are tested against in-process mock
+servers.
 
 ## Lint / Format
 
