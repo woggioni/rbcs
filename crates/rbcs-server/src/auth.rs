@@ -561,6 +561,7 @@ users = ["anonymous"]
     #[test]
     fn role_authorization() {
         assert!(authorize(&[Role::Reader], &Method::GET));
+        assert!(authorize(&[Role::Reader], &Method::HEAD));
         assert!(authorize(&[Role::Writer], &Method::PUT));
         assert!(authorize(&[Role::Healthcheck], &Method::TRACE));
         assert!(!authorize(&[Role::Reader], &Method::PUT));

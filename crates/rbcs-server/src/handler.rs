@@ -123,6 +123,11 @@ async fn route(
     }
     match request.method() {
         &Method::GET => get(state, request).await,
+        // HEAD answers with the headers a GET would send; dropping the stream
+        // keeps the backend from reading any value bytes.
+        &Method::HEAD => get(state, request)
+            .await
+            .map(|response| response.map(|_| full_body(Bytes::new()))),
         &Method::PUT => put(state, request).await,
         &Method::TRACE => trace(request),
         other => {

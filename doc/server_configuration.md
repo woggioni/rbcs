@@ -360,7 +360,7 @@ present if any group lists `"anonymous"` in `users`.
 | `"writer"` | `PUT` (and `POST`) |
 | `"healthcheck"` | `TRACE` |
 
-The server handles `GET`, `PUT` and `TRACE`; other HTTP methods return `405`.
+The server handles `GET`, `HEAD`, `PUT` and `TRACE`; other HTTP methods return `405`.
 
 ### Quotas
 

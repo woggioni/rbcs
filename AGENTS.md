@@ -101,6 +101,7 @@ CI enforces formatting and runs the full test suite; keep clippy warning-free.
 ## HTTP Protocol
 
 - `GET /<key>` → `200` with the stored body (optionally compressed), or `404`
+- `HEAD /<key>` → the `GET` status and headers without a body
 - `PUT /<key>` → `201` with the key as body; `Content-Type` and
   `Content-Disposition` are stored as metadata; `413` when the body exceeds
   `connection.max-request-size`

@@ -165,7 +165,7 @@ users = ["build-cache-user"]
 ```
 
 Generate a password hash with `rbcs password`. Roles map to HTTP methods:
-`reader` grants `GET`, `writer` grants `PUT`, `healthcheck` grants `TRACE`.
+`reader` grants `GET` and `HEAD`, `writer` grants `PUT`, `healthcheck` grants `TRACE`.
 The `[anonymous]` section enables unauthenticated access; anonymous clients
 can be added to groups like any other user.
 
