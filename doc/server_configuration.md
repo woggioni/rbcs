@@ -158,8 +158,8 @@ Each entry in `servers`:
 | `host` | string | *(required)* | Redis hostname or IP. |
 | `port` | integer | *(required)* | Redis TCP port. |
 | `password` | string | none | Password for Redis `AUTH`. |
-| `max-connections` | integer | `1` | Accepted by the schema, currently not applied (uses a multiplexed connection manager per server). |
-| `connection-timeout` | duration | `"10s"` | Accepted by the schema, currently not applied. |
+| `max-connections` | integer | `1` | Maximum number of idle pooled TCP connections kept per server. |
+| `connection-timeout` | duration | `"10s"` | Timeout for connecting, for each chunk written to Redis and for each read of a reply. |
 
 ```toml
 [cache]

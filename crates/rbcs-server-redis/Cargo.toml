@@ -11,12 +11,12 @@ description = "Redis cache backend for RBCS"
 rbcs-api = { path = "../rbcs-api" }
 rbcs-common = { path = "../rbcs-common" }
 
-async-compression.workspace = true
 async-trait.workspace = true
-bytes.workspace = true
-flate2.workspace = true
-futures-util.workspace = true
-redis = { version = "0.32", features = ["tokio-comp", "connection-manager"] }
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+futures-util.workspace = true
+rand.workspace = true
