@@ -191,7 +191,7 @@ Each entry in `servers`:
 | `host` | string | *(required)* | Memcached hostname or IP. |
 | `port` | integer | *(required)* | Memcached TCP port. |
 | `max-connections` | integer | `1` | Maximum number of idle pooled TCP connections kept per server. |
-| `connection-timeout` | duration | `"10s"` | Timeout for connecting and for each memcached request/response. |
+| `connection-timeout` | duration | `"10s"` | Timeout for connecting, for each memcached request/response and for each read while a response is streamed. |
 
 ```toml
 [cache]
