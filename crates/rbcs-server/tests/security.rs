@@ -218,13 +218,23 @@ async fn basic_authentication_and_roles() {
     .await;
     assert_eq!(response.status, StatusCode::OK);
 
-    // ... but not write.
+    // ... but not write or read.
     let authorization = basic("health", "health-password");
     let response = request(
         address,
         Method::PUT,
         "/other",
         Bytes::from_static(b"value"),
+        &[(AUTHORIZATION.as_str(), authorization.as_str())],
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
+
+    let response = request(
+        address,
+        Method::HEAD,
+        "/key",
+        Bytes::new(),
         &[(AUTHORIZATION.as_str(), authorization.as_str())],
     )
     .await;

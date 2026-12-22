@@ -145,6 +145,58 @@ async fn missing_key_returns_404() {
 }
 
 #[tokio::test]
+async fn head_matches_get_headers_without_body() {
+    let server = start_server(None, memory_cache()).await;
+    let address = server.local_addr();
+
+    let response = request(
+        address,
+        Method::PUT,
+        "/some/key",
+        Bytes::from_static(b"binary payload"),
+        &[
+            (CONTENT_TYPE.as_str(), "application/octet-stream"),
+            (
+                CONTENT_DISPOSITION.as_str(),
+                "attachment; filename=\"x.bin\"",
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::CREATED);
+
+    let response = request(address, Method::HEAD, "/some/key", Bytes::new(), &[]).await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert!(response.body.is_empty());
+    assert_eq!(
+        response.header("content-type"),
+        Some("application/octet-stream")
+    );
+    assert_eq!(
+        response.header("content-disposition"),
+        Some("attachment; filename=\"x.bin\"")
+    );
+
+    // The negotiated encoding is announced although nothing is sent.
+    let response = request(
+        address,
+        Method::HEAD,
+        "/some/key",
+        Bytes::new(),
+        &[(ACCEPT_ENCODING.as_str(), "gzip")],
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.header("content-encoding"), Some("gzip"));
+    assert!(response.body.is_empty());
+
+    let response = request(address, Method::HEAD, "/nope", Bytes::new(), &[]).await;
+    assert_eq!(response.status, StatusCode::NOT_FOUND);
+
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn unsupported_method_returns_405() {
     let server = start_server(None, memory_cache()).await;
     let response = request(server.local_addr(), Method::POST, "/key", Bytes::new(), &[]).await;
