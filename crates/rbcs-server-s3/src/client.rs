@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH, HOST};
 use reqwest::{Body, Method, Response};
-use tokio::fs::File;
+use tokio::io::AsyncRead;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::io::ReaderStream;
 use url::Url;
@@ -190,17 +190,17 @@ impl S3Client {
         Ok((response, permit))
     }
 
-    /// Streams `file` to S3 with a signed `PUT` request.
-    pub async fn put(
+    /// Streams `reader` to S3 with a signed `PUT` request.
+    pub async fn put<R: AsyncRead + Unpin + Send + 'static>(
         &self,
         object_key: &str,
-        file: File,
+        reader: R,
         content_length: u64,
         payload_hash: &str,
         expires: &str,
     ) -> Result<(Response, OwnedSemaphorePermit), CacheError> {
         let permit = self.acquire_permit().await?;
-        let body = Body::wrap_stream(ReaderStream::with_capacity(file, STREAM_CHUNK_SIZE));
+        let body = Body::wrap_stream(ReaderStream::with_capacity(reader, STREAM_CHUNK_SIZE));
         let request = self
             .build_request(
                 Method::PUT,

@@ -10,7 +10,7 @@
 //! `x-amz-meta-expires` metadata on read, with best-effort background deletion
 //! of expired objects.
 
-use std::io::SeekFrom;
+use std::io::{Cursor, SeekFrom};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -25,7 +25,10 @@ use futures_util::{StreamExt, TryStreamExt};
 use reqwest::{Response, StatusCode};
 use sha2::{Digest as _, Sha256};
 use tokio::fs::{self, File, OpenOptions};
-use tokio::io::{AsyncSeekExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter};
+use tokio::io::{
+    AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter, Chain,
+    Take,
+};
 use tokio::sync::OwnedSemaphorePermit;
 use tokio_util::io::{ReaderStream, StreamReader};
 use tracing::{Instrument as _, debug, warn};
@@ -285,13 +288,13 @@ impl S3Backend {
     ) -> Result<(), CacheError> {
         let object_key = self.object_key(key);
         let (file, guard) = create_temp_file().await?;
-        let (file, payload_hash, content_length) =
+        let (reader, payload_hash, content_length) =
             write_envelope_to_file(file, metadata, body, self.compression).await?;
 
         let expires = humantime::format_rfc3339(SystemTime::now() + self.max_age).to_string();
         let (response, _permit) = self
             .client
-            .put(&object_key, file, content_length, &payload_hash, &expires)
+            .put(&object_key, reader, content_length, &payload_hash, &expires)
             .await?;
         let status = response.status();
         if status.is_success() {
@@ -315,22 +318,19 @@ impl S3Backend {
     }
 }
 
-/// Writes the envelope for `metadata` and `body` to `file` and returns the file
-/// rewound to its start along with the SHA-256 hex of its content and its
-/// length, which the signed upload needs up front.
+/// Spools the envelope for `metadata` and `body` to `file` and returns a
+/// reader of the value in upload order along with the SHA-256 hex and the
+/// length of what it yields, which the signed upload needs up front. The
+/// header is written behind the payload because it carries the ETag, which is
+/// only known once the whole value has been read.
 async fn write_envelope_to_file(
     file: File,
     mut metadata: CacheValueMetadata,
     mut body: ByteStream,
     compression: Option<i32>,
-) -> Result<(File, String, u64), CacheError> {
-    // The ETag is only known once the body has been consumed, so the header
-    // is written with a same-length placeholder and rewritten in place.
-    metadata.etag = Some(envelope::PLACEHOLDER_ETAG.to_owned());
-    let placeholder = envelope::encode_header(&metadata, compression.is_some())?;
-    let mut file = BufWriter::with_capacity(STREAM_CHUNK_SIZE, file);
-    file.write_all(&placeholder).await?;
+) -> Result<(impl AsyncRead + Unpin + Send, String, u64), CacheError> {
     let mut etag = Md5::new();
+    let mut file = BufWriter::with_capacity(STREAM_CHUNK_SIZE, file);
     let mut file = match compression {
         Some(level) => {
             let mut encoder = ZlibEncoder::with_quality(file, compression_level(level));
@@ -356,18 +356,43 @@ async fn write_envelope_to_file(
     file.flush().await?;
     metadata.etag = Some(digest::hex(&etag.finalize()));
     let header = envelope::encode_header(&metadata, compression.is_some())?;
-    debug_assert_eq!(header.len(), placeholder.len());
     let mut file = file.into_inner();
-    file.seek(SeekFrom::Start(0)).await?;
     file.write_all(&header).await?;
-    // The upload is signed over its final bytes, so the spooled file is
-    // hashed in one pass now that the header is complete.
+    // tokio completes writes in the background, so the file's length is only
+    // final once flushed.
+    file.flush().await?;
+    let payload_len = file
+        .metadata()
+        .await?
+        .len()
+        .checked_sub(header.len() as u64)
+        .ok_or_else(|| CacheError::backend("spooled value is shorter than its header"))?;
+    // The upload is signed over its final bytes, so the value is hashed in one
+    // pass in the order it is sent, now that the header is complete.
     file.seek(SeekFrom::Start(0)).await?;
     let mut hashing = HashingWriter::new(tokio::io::sink());
-    let content_length = tokio::io::copy(&mut file, &mut hashing).await?;
+    let content_length = tokio::io::copy(
+        &mut upload_body(&header, &mut file, payload_len),
+        &mut hashing,
+    )
+    .await?;
     let (_, payload_hash, _) = hashing.finish();
     file.seek(SeekFrom::Start(0)).await?;
-    Ok((file, payload_hash, content_length))
+    Ok((
+        upload_body(header, file, payload_len),
+        payload_hash,
+        content_length,
+    ))
+}
+
+/// The spooled value in the order it is uploaded: the header, written behind
+/// the payload, comes first.
+fn upload_body<H, R>(header: H, payload: R, payload_len: u64) -> Chain<Cursor<H>, Take<R>>
+where
+    H: AsRef<[u8]> + Unpin,
+    R: AsyncRead,
+{
+    Cursor::new(header).chain(payload.take(payload_len))
 }
 
 async fn create_temp_file() -> Result<(File, TempFileGuard), std::io::Error> {
@@ -527,4 +552,59 @@ async fn drain_response(response: Response) -> Result<(), reqwest::Error> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read as _;
+
+    #[tokio::test]
+    async fn spooled_file_keeps_the_header_behind_the_payload() {
+        for compression in [None, Some(-1)] {
+            let (file, guard) = create_temp_file().await.unwrap();
+            let (mut reader, payload_hash, content_length) = write_envelope_to_file(
+                file,
+                CacheValueMetadata::default(),
+                Box::pin(futures_util::stream::once(async move {
+                    Ok(Bytes::from_static(b"payload payload payload"))
+                })),
+                compression,
+            )
+            .await
+            .unwrap();
+            let mut uploaded = Vec::new();
+            reader.read_to_end(&mut uploaded).await.unwrap();
+            // Reading through tokio's file flushes its buffer; this is the
+            // complete file, which the upload must have described exactly.
+            let on_disk = std::fs::read(guard.path.as_ref().unwrap()).unwrap();
+            assert_eq!(content_length, on_disk.len() as u64);
+            assert_eq!(content_length, uploaded.len() as u64);
+            assert_eq!(
+                payload_hash,
+                digest::digest_hex("SHA-256", &uploaded).unwrap()
+            );
+            let data = b"payload payload payload";
+            let header = envelope::decode_header(&uploaded).unwrap();
+            let payload = &uploaded[header.len..];
+            let decoded = match compression {
+                Some(_) => {
+                    let mut decoded = Vec::new();
+                    flate2::read::ZlibDecoder::new(payload)
+                        .read_to_end(&mut decoded)
+                        .unwrap();
+                    decoded
+                }
+                None => payload.to_vec(),
+            };
+            assert_eq!(decoded, data);
+            // On disk the header, whose ETag is only known once the value is
+            // complete, sits behind the payload.
+            assert_eq!(
+                on_disk,
+                [&uploaded[header.len..], &uploaded[..header.len]].concat()
+            );
+            guard.remove().await;
+        }
+    }
 }
