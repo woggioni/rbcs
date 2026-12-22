@@ -138,6 +138,9 @@ impl FileSystemCache {
         debug_assert_eq!(header.len(), placeholder.len());
         file.seek(SeekFrom::Start(0)).await?;
         file.write_all(&header).await?;
+        // tokio completes writes in the background; the rename below must not
+        // overtake the rewritten header.
+        file.flush().await?;
         drop(file);
         fs::rename(tmp, destination).await?;
         Ok(())
@@ -365,6 +368,13 @@ mod tests {
             rbcs_api::envelope::MAGIC,
             "unexpected file header: {:?}",
             &bytes[..bytes.len().min(16)]
+        );
+        // Once put has returned, the entry on disk is complete: the header
+        // holds the real ETag, not the placeholder written ahead of the body.
+        let header = rbcs_api::envelope::decode_header(&bytes).unwrap();
+        assert_eq!(
+            header.metadata.etag,
+            Some(rbcs_common::digest::digest_hex("MD5", b"value").unwrap())
         );
         cache.close().await.unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
