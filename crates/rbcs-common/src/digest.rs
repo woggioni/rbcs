@@ -5,8 +5,10 @@
 //! (`MD5`, `SHA-256`, `SHA3-224`, ...); matching is case-insensitive and
 //! ignores `-` and `_` separators.
 
-use ::digest::Digest;
-use md5::Md5;
+/// MD5 and the [`Digest`] trait, re-exported for callers that hash a stream
+/// incrementally (cache backends deriving the `ETag` of a value).
+pub use md5::{Digest, Md5};
+
 use sha1::Sha1;
 use sha2::{Sha224, Sha256, Sha384, Sha512, Sha512_224, Sha512_256};
 use sha3::{Sha3_224, Sha3_256, Sha3_384, Sha3_512};

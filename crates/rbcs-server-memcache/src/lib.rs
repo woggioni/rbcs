@@ -31,6 +31,7 @@ use rbcs_api::envelope;
 use rbcs_api::{ByteStream, CacheBackend, CacheError, CacheValueMetadata, CachedValue};
 use rbcs_common::ConfigError;
 use rbcs_common::config::MemcacheCacheConfig;
+use rbcs_common::digest::{Digest as _, Md5, hex};
 use rbcs_common::keys::KeyMapper;
 
 const REQUEST_MAGIC: u8 = 0x80;
@@ -92,40 +93,46 @@ impl MemcacheBackend {
         &self.servers[select_index(key, self.servers.len())]
     }
 
-    /// Encodes the value into a [`Spool`] while it is being received.
+    /// Encodes the value into a [`Spool`] while it is being received and
+    /// returns the spool with the length of its envelope header. The header is
+    /// written last, behind the payload, because it carries the ETag, which is
+    /// only known once the whole value has been read; [`Spool::into_reader`]
+    /// puts it back in front.
     async fn spool_value(
         &self,
-        metadata: &CacheValueMetadata,
+        mut metadata: CacheValueMetadata,
         mut body: ByteStream,
-    ) -> Result<Spool, CacheError> {
+    ) -> Result<(Spool, usize), CacheError> {
+        let mut etag = Md5::new();
         let mut spool = Spool::default();
-        spool
-            .write_all(&envelope::encode_header(
-                metadata,
-                self.compression.is_some(),
-            )?)
-            .await?;
         match self.compression {
             Some(level) => {
                 let mut encoder = ZlibEncoder::with_quality(spool, compression_level(level));
                 while let Some(chunk) = body.next().await {
-                    encoder.write_all(&chunk?).await?;
+                    let chunk = chunk?;
+                    etag.update(&chunk);
+                    encoder.write_all(&chunk).await?;
                     encoder.get_mut().spill().await?;
                 }
                 encoder
                     .shutdown()
                     .await
                     .map_err(|error| CacheError::backend(format!("compression failed: {error}")))?;
-                Ok(encoder.into_inner())
+                spool = encoder.into_inner();
             }
             None => {
                 while let Some(chunk) = body.next().await {
-                    spool.write_all(&chunk?).await?;
+                    let chunk = chunk?;
+                    etag.update(&chunk);
+                    spool.write_all(&chunk).await?;
                     spool.spill().await?;
                 }
-                Ok(spool)
             }
         }
+        metadata.etag = Some(hex(&etag.finalize()));
+        let header = envelope::encode_header(&metadata, self.compression.is_some())?;
+        spool.write_all(&header).await?;
+        Ok((spool, header.len()))
     }
 }
 
@@ -204,26 +211,43 @@ impl Spool {
         Ok(())
     }
 
-    /// Returns the buffered bytes as a reader positioned at their start,
-    /// together with their length and the guard of the temporary file.
+    /// Returns the spooled value as a reader in the order memcached expects,
+    /// the `header_len` bytes of envelope header followed by the payload,
+    /// together with its length and the guard of the temporary file.
     async fn into_reader(
         self,
+        header_len: usize,
     ) -> Result<(u64, Box<dyn AsyncRead + Unpin + Send>, TempFileGuard), CacheError> {
         match self.file {
             Some(mut writer) => {
                 writer.flush().await?;
                 let mut file = writer.into_inner();
-                file.seek(SeekFrom::Start(0)).await?;
                 let len = file.metadata().await?.len();
-                Ok((len, Box::new(file), self.tmp_file))
+                let payload_len = payload_len(len, header_len)?;
+                file.seek(SeekFrom::Start(payload_len)).await?;
+                let mut header = vec![0u8; header_len];
+                file.read_exact(&mut header).await?;
+                file.seek(SeekFrom::Start(0)).await?;
+                let reader = Cursor::new(header).chain(file.take(payload_len));
+                Ok((len, Box::new(reader), self.tmp_file))
             }
-            None => Ok((
-                self.memory.len() as u64,
-                Box::new(Cursor::new(self.memory)),
-                self.tmp_file,
-            )),
+            None => {
+                let bytes = Bytes::from(self.memory);
+                let payload_len = payload_len(bytes.len() as u64, header_len)? as usize;
+                let reader = Cursor::new(bytes.slice(payload_len..))
+                    .chain(Cursor::new(bytes.slice(..payload_len)));
+                Ok((bytes.len() as u64, Box::new(reader), self.tmp_file))
+            }
         }
     }
+}
+
+/// Length of the payload in a spool of `total` bytes that ends with
+/// `header_len` bytes of envelope header.
+fn payload_len(total: u64, header_len: usize) -> Result<u64, CacheError> {
+    total
+        .checked_sub(header_len as u64)
+        .ok_or_else(|| CacheError::backend("spooled value is shorter than its header"))
 }
 
 /// Removes the temporary spool file on error or future cancellation.
@@ -662,8 +686,8 @@ impl MemcacheBackend {
                 storage_key.len()
             )));
         }
-        let spool = self.spool_value(&metadata, body).await?;
-        let (len, mut value, tmp_file) = spool.into_reader().await?;
+        let (spool, header_len) = self.spool_value(metadata, body).await?;
+        let (len, mut value, tmp_file) = spool.into_reader(header_len).await?;
         let mut extras = [0u8; 8];
         extras[4..8].copy_from_slice(&encode_expiry(self.max_age).to_be_bytes());
         let result = self
@@ -878,7 +902,10 @@ mod tests {
                 .await
                 .unwrap();
             let value = backend.get("some/key").await.unwrap().unwrap();
-            assert_eq!(value.metadata, metadata);
+            let mut expected = metadata.clone();
+            expected.etag =
+                Some(rbcs_common::digest::digest_hex("MD5", b"memcache payload").unwrap());
+            assert_eq!(value.metadata, expected);
             assert_eq!(collect(value).await, b"memcache payload");
             assert!(backend.get("missing").await.unwrap().is_none());
             backend
@@ -886,6 +913,10 @@ mod tests {
                 .await
                 .unwrap();
             let empty = backend.get("empty").await.unwrap().unwrap();
+            assert_eq!(
+                empty.metadata.etag,
+                Some(rbcs_common::digest::digest_hex("MD5", b"").unwrap())
+            );
             assert!(collect(empty).await.is_empty());
         }
     }
@@ -927,6 +958,12 @@ mod tests {
                     .await
                     .unwrap();
                 let value = backend.get("some/key").await.unwrap().unwrap();
+                // The header was spooled behind the payload; both spool kinds
+                // must hand it back in front, with the ETag of the raw value.
+                assert_eq!(
+                    value.metadata.etag,
+                    Some(rbcs_common::digest::digest_hex("MD5", &data).unwrap())
+                );
                 assert_eq!(collect(value).await, data);
             }
         }
@@ -944,11 +981,17 @@ mod tests {
                 spool.spill().await.unwrap();
             }
             assert_eq!(spool.file.is_some(), spills);
-            let (len, mut reader, tmp_file) = spool.into_reader().await.unwrap();
-            assert_eq!(len, data.len() as u64);
+            // The header is written once the value is complete, so it ends up
+            // behind the payload and is read back in front of it.
+            let header = envelope::encode_header(&CacheValueMetadata::default(), false).unwrap();
+            spool.write_all(&header).await.unwrap();
+            let mut expected = header.clone();
+            expected.extend_from_slice(&data);
+            let (len, mut reader, tmp_file) = spool.into_reader(header.len()).await.unwrap();
+            assert_eq!(len, expected.len() as u64);
             let mut read_back = Vec::new();
             reader.read_to_end(&mut read_back).await.unwrap();
-            assert_eq!(read_back, data);
+            assert_eq!(read_back, expected);
             let path = tmp_file.path.clone();
             tmp_file.remove().await;
             if let Some(path) = path {

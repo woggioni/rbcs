@@ -23,6 +23,7 @@ use rbcs_api::envelope;
 use rbcs_api::{ByteStream, CacheBackend, CacheError, CacheValueMetadata, CachedValue};
 use rbcs_common::ConfigError;
 use rbcs_common::config::{RedisCacheConfig, RedisServerConfig};
+use rbcs_common::digest::{Digest as _, Md5, hex};
 use rbcs_common::keys::KeyMapper;
 use tracing::Instrument as _;
 
@@ -77,28 +78,39 @@ impl RedisBackend {
 
     async fn encode_value(
         &self,
-        metadata: &CacheValueMetadata,
+        mut metadata: CacheValueMetadata,
         body: ByteStream,
     ) -> Result<Vec<u8>, CacheError> {
-        let mut value = envelope::encode_header(metadata, self.compression.is_some())?;
+        // The ETag is only known once the body has been consumed, so the
+        // payload is encoded first and the header is prepended below.
+        let mut etag = Md5::new();
         let mut body = body;
-        match self.compression {
+        let payload = match self.compression {
             Some(level) => {
                 let mut encoder = ZlibEncoder::with_quality(Vec::new(), compression_level(level));
                 while let Some(chunk) = body.next().await {
-                    encoder.write_all(&chunk?).await?;
+                    let chunk = chunk?;
+                    etag.update(&chunk);
+                    encoder.write_all(&chunk).await?;
                 }
                 tokio::io::AsyncWriteExt::shutdown(&mut encoder)
                     .await
                     .map_err(|error| CacheError::backend(format!("compression failed: {error}")))?;
-                value.extend_from_slice(&encoder.into_inner());
+                encoder.into_inner()
             }
             None => {
+                let mut payload = Vec::new();
                 while let Some(chunk) = body.next().await {
-                    value.extend_from_slice(&chunk?);
+                    let chunk = chunk?;
+                    etag.update(&chunk);
+                    payload.extend_from_slice(&chunk);
                 }
+                payload
             }
-        }
+        };
+        metadata.etag = Some(hex(&etag.finalize()));
+        let mut value = envelope::encode_header(&metadata, self.compression.is_some())?;
+        value.extend_from_slice(&payload);
         Ok(value)
     }
 }
@@ -201,7 +213,7 @@ impl RedisBackend {
         body: ByteStream,
     ) -> Result<(), CacheError> {
         let storage_key = self.keys.map(key);
-        let value = self.encode_value(&metadata, body).await?;
+        let value = self.encode_value(metadata, body).await?;
         let mut connection = self.select(storage_key.as_bytes()).clone();
         let seconds = self.max_age.as_secs();
         if seconds > 0 {
