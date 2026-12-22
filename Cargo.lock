@@ -1632,8 +1632,11 @@ dependencies = [
 name = "rbcs-common"
 version = "0.0.0"
 dependencies = [
+ "async-compression",
  "base64 0.22.1",
+ "bytes",
  "directories",
+ "futures-util",
  "humantime",
  "humantime-serde",
  "ipnet",
@@ -1646,6 +1649,7 @@ dependencies = [
  "sha2",
  "sha3",
  "thiserror 2.0.21",
+ "tokio",
  "toml",
  "tracing",
  "tracing-subscriber",
@@ -1693,7 +1697,6 @@ dependencies = [
 name = "rbcs-server-memcache"
 version = "0.0.0"
 dependencies = [
- "async-compression",
  "async-trait",
  "bytes",
  "futures-util",
@@ -1748,7 +1751,6 @@ dependencies = [
  "humantime",
  "hyper",
  "hyper-util",
- "rand",
  "rbcs-api",
  "rbcs-common",
  "reqwest",

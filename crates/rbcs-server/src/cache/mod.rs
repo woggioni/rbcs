@@ -58,17 +58,7 @@ pub async fn create_backend(config: &CacheConfig) -> Result<Arc<dyn CacheBackend
     })
 }
 
-/// Maps the configured compression level to an `async-compression` level.
-///
-/// `-1` selects the library default, `0` disables compression and `1..=9`
-/// selects an explicit level.
-pub(crate) fn compression_level(level: i32) -> async_compression::Level {
-    match level {
-        -1 => async_compression::Level::Default,
-        0 => async_compression::Level::Precise(0),
-        other => async_compression::Level::Precise(other),
-    }
-}
+pub(crate) use rbcs_common::backend::compression_level;
 
 #[cfg(test)]
 mod tests {

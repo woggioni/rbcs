@@ -11,7 +11,6 @@
 //! of expired objects.
 
 use std::io::{Cursor, SeekFrom};
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -24,7 +23,7 @@ use futures_core::Stream;
 use futures_util::{StreamExt, TryStreamExt};
 use reqwest::{Response, StatusCode};
 use sha2::{Digest as _, Sha256};
-use tokio::fs::{self, File, OpenOptions};
+use tokio::fs::File;
 use tokio::io::{
     AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter, Chain,
     Take,
@@ -36,6 +35,7 @@ use tracing::{Instrument as _, debug, warn};
 use rbcs_api::envelope;
 use rbcs_api::{ByteStream, CacheBackend, CacheError, CacheValueMetadata, CachedValue};
 use rbcs_common::ConfigError;
+use rbcs_common::backend::{self, create_temp_file};
 use rbcs_common::config::S3CacheConfig;
 use rbcs_common::digest::{self, Md5};
 
@@ -46,15 +46,6 @@ use client::{EXPIRES_METADATA, S3Client, STREAM_CHUNK_SIZE, error_chain};
 
 const ERROR_BODY_LIMIT: usize = 1024;
 const DRAIN_LIMIT: usize = 64 * 1024;
-
-/// Maps the configured compression level to an `async-compression` level.
-fn compression_level(level: i32) -> async_compression::Level {
-    match level {
-        -1 => async_compression::Level::Default,
-        0 => async_compression::Level::Precise(0),
-        other => async_compression::Level::Precise(other),
-    }
-}
 
 pub struct S3Backend {
     client: Arc<S3Client>,
@@ -287,7 +278,7 @@ impl S3Backend {
         body: ByteStream,
     ) -> Result<(), CacheError> {
         let object_key = self.object_key(key);
-        let (file, guard) = create_temp_file().await?;
+        let (file, guard) = create_temp_file("rbcs-server-s3").await?;
         let (reader, payload_hash, content_length) =
             write_envelope_to_file(file, metadata, body, self.compression).await?;
 
@@ -333,7 +324,7 @@ async fn write_envelope_to_file(
     let mut file = BufWriter::with_capacity(STREAM_CHUNK_SIZE, file);
     let mut file = match compression {
         Some(level) => {
-            let mut encoder = ZlibEncoder::with_quality(file, compression_level(level));
+            let mut encoder = ZlibEncoder::with_quality(file, backend::compression_level(level));
             while let Some(chunk) = body.next().await {
                 let chunk = chunk?;
                 etag.update(&chunk);
@@ -393,45 +384,6 @@ where
     R: AsyncRead,
 {
     Cursor::new(header).chain(payload.take(payload_len))
-}
-
-async fn create_temp_file() -> Result<(File, TempFileGuard), std::io::Error> {
-    let dir = std::env::temp_dir();
-    loop {
-        let path = dir.join(format!("rbcs-server-s3-{:016x}.tmp", rand::random::<u64>()));
-        match OpenOptions::new()
-            .create_new(true)
-            .read(true)
-            .write(true)
-            .open(&path)
-            .await
-        {
-            Ok(file) => return Ok((file, TempFileGuard { path: Some(path) })),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-/// Removes the temporary upload file on error or future cancellation.
-struct TempFileGuard {
-    path: Option<PathBuf>,
-}
-
-impl TempFileGuard {
-    async fn remove(mut self) {
-        if let Some(path) = self.path.take() {
-            let _ = fs::remove_file(path).await;
-        }
-    }
-}
-
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        if let Some(path) = self.path.take() {
-            let _ = std::fs::remove_file(path);
-        }
-    }
 }
 
 /// Wraps an `AsyncWrite` to compute SHA-256 and byte count of everything
@@ -562,7 +514,7 @@ mod tests {
     #[tokio::test]
     async fn spooled_file_keeps_the_header_behind_the_payload() {
         for compression in [None, Some(-1)] {
-            let (file, guard) = create_temp_file().await.unwrap();
+            let (file, guard) = create_temp_file("rbcs-server-s3").await.unwrap();
             let (mut reader, payload_hash, content_length) = write_envelope_to_file(
                 file,
                 CacheValueMetadata::default(),
@@ -577,7 +529,7 @@ mod tests {
             reader.read_to_end(&mut uploaded).await.unwrap();
             // Reading through tokio's file flushes its buffer; this is the
             // complete file, which the upload must have described exactly.
-            let on_disk = std::fs::read(guard.path.as_ref().unwrap()).unwrap();
+            let on_disk = std::fs::read(guard.path().unwrap()).unwrap();
             assert_eq!(content_length, on_disk.len() as u64);
             assert_eq!(content_length, uploaded.len() as u64);
             assert_eq!(
