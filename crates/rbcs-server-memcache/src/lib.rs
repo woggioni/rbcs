@@ -10,28 +10,19 @@
 //! larger ones are spooled to a temporary file before being sent. Retrieved
 //! values are streamed and decompressed on the fly.
 
-use std::io::{self, Cursor, SeekFrom};
-use std::path::PathBuf;
-use std::pin::Pin;
-use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use async_compression::tokio::write::{ZlibDecoder, ZlibEncoder};
-use bytes::Bytes;
-use futures_util::StreamExt;
-use tokio::fs::{File, OpenOptions};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt, BufWriter};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
 use tracing::Instrument as _;
-use tracing::{trace, warn};
+use tracing::trace;
 
 use rbcs_api::envelope;
 use rbcs_api::{ByteStream, CacheBackend, CacheError, CacheValueMetadata, CachedValue};
 use rbcs_common::ConfigError;
+use rbcs_common::backend::{self, ServerPool};
 use rbcs_common::config::MemcacheCacheConfig;
-use rbcs_common::digest::{Digest as _, Md5, hex};
 use rbcs_common::keys::KeyMapper;
 
 const REQUEST_MAGIC: u8 = 0x80;
@@ -42,20 +33,6 @@ const STATUS_SUCCESS: u16 = 0x0000;
 const STATUS_KEY_NOT_FOUND: u16 = 0x0001;
 const MAX_KEY_LEN: usize = 250;
 const RELATIVE_EXPIRY_LIMIT: u64 = 60 * 60 * 24 * 30;
-/// Encoded values are kept in memory up to this size while being stored,
-/// larger ones are spooled to a temporary file.
-const SPOOL_MEMORY_LIMIT: usize = 0x10_0000;
-/// Size of the chunks exchanged with memcached.
-const STREAM_CHUNK_SIZE: usize = 64 * 1024;
-
-/// Maps the configured compression level to an `async-compression` level.
-fn compression_level(level: i32) -> async_compression::Level {
-    match level {
-        -1 => async_compression::Level::Default,
-        0 => async_compression::Level::Precise(0),
-        other => async_compression::Level::Precise(other),
-    }
-}
 
 pub struct MemcacheBackend {
     servers: Vec<Arc<ServerPool>>,
@@ -70,13 +47,12 @@ impl MemcacheBackend {
             .servers
             .iter()
             .map(|server| {
-                Arc::new(ServerPool {
-                    host: server.host.clone(),
-                    port: server.port,
-                    timeout: server.connection_timeout,
-                    max_connections: server.max_connections,
-                    idle: Mutex::new(Vec::new()),
-                })
+                Arc::new(ServerPool::new(
+                    server.host.clone(),
+                    server.port,
+                    server.connection_timeout,
+                    server.max_connections,
+                ))
             })
             .collect();
         Ok(Self {
@@ -90,284 +66,39 @@ impl MemcacheBackend {
     }
 
     fn select(&self, key: &[u8]) -> &Arc<ServerPool> {
-        &self.servers[select_index(key, self.servers.len())]
+        &self.servers[backend::select_index(key, self.servers.len())]
     }
+}
 
-    /// Encodes the value into a [`Spool`] while it is being received and
-    /// returns the spool with the length of its envelope header. The header is
-    /// written last, behind the payload, because it carries the ETag, which is
-    /// only known once the whole value has been read; [`Spool::into_reader`]
-    /// puts it back in front.
-    async fn spool_value(
-        &self,
-        mut metadata: CacheValueMetadata,
-        mut body: ByteStream,
-    ) -> Result<(Spool, usize), CacheError> {
-        let mut etag = Md5::new();
-        let mut spool = Spool::default();
-        match self.compression {
-            Some(level) => {
-                let mut encoder = ZlibEncoder::with_quality(spool, compression_level(level));
-                while let Some(chunk) = body.next().await {
-                    let chunk = chunk?;
-                    etag.update(&chunk);
-                    encoder.write_all(&chunk).await?;
-                    encoder.get_mut().spill().await?;
-                }
-                encoder
-                    .shutdown()
-                    .await
-                    .map_err(|error| CacheError::backend(format!("compression failed: {error}")))?;
-                spool = encoder.into_inner();
-            }
-            None => {
-                while let Some(chunk) = body.next().await {
-                    let chunk = chunk?;
-                    etag.update(&chunk);
-                    spool.write_all(&chunk).await?;
-                    spool.spill().await?;
-                }
-            }
+/// Sends a request carrying `value_len` bytes read from `value` and
+/// returns the complete response, releasing the connection afterwards.
+async fn execute<V: AsyncRead + Unpin + Send>(
+    pool: &ServerPool,
+    opcode: u8,
+    key: &[u8],
+    extras: &[u8],
+    value: &mut V,
+    value_len: u64,
+) -> Result<(u16, Vec<u8>), CacheError> {
+    let (mut stream, _) = pool.acquire().await?;
+    let result = tokio::time::timeout(pool.timeout(), async {
+        write_request(&mut stream, opcode, key, extras, value, value_len).await?;
+        let (status, body_len) = read_response_header(&mut stream).await?;
+        let mut body = vec![0u8; body_len];
+        stream.read_exact(&mut body).await?;
+        Ok((status, body))
+    })
+    .await;
+    match result {
+        Ok(Ok(response)) => {
+            pool.release(stream);
+            Ok(response)
         }
-        metadata.etag = Some(hex(&etag.finalize()));
-        let header = envelope::encode_header(&metadata, self.compression.is_some())?;
-        spool.write_all(&header).await?;
-        Ok((spool, header.len()))
-    }
-}
-
-/// Distributes keys among `count` servers with the XOR checksum used by the
-/// original implementation.
-fn select_index(key: &[u8], count: usize) -> usize {
-    if count <= 1 {
-        return 0;
-    }
-    let mut checksum: i32 = 0;
-    let mut index = 0;
-    while key.len() - index > 4 {
-        checksum ^= i32::from_be_bytes(key[index..index + 4].try_into().expect("4 bytes"));
-        index += 4;
-    }
-    while index < key.len() {
-        checksum ^= i32::from(key[index]);
-        index += 1;
-    }
-    checksum.rem_euclid(count as i32) as usize
-}
-
-/// Receives a value while it is encoded: bytes are kept in memory until they
-/// exceed [`SPOOL_MEMORY_LIMIT`], after which they are written to a temporary
-/// file that is removed once the value has been sent.
-#[derive(Default)]
-struct Spool {
-    memory: Vec<u8>,
-    file: Option<BufWriter<File>>,
-    tmp_file: TempFileGuard,
-}
-
-impl AsyncWrite for Spool {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        let this = self.get_mut();
-        match &mut this.file {
-            None => {
-                this.memory.extend_from_slice(buf);
-                Poll::Ready(Ok(buf.len()))
-            }
-            Some(file) => Pin::new(file).poll_write(cx, buf),
-        }
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.get_mut()
-            .file
-            .as_mut()
-            .map_or(Poll::Ready(Ok(())), |file| Pin::new(file).poll_flush(cx))
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.get_mut()
-            .file
-            .as_mut()
-            .map_or(Poll::Ready(Ok(())), |file| Pin::new(file).poll_shutdown(cx))
-    }
-}
-
-impl Spool {
-    /// Moves the buffered bytes to a temporary file once they have outgrown
-    /// the memory limit; later writes go straight to that file.
-    async fn spill(&mut self) -> Result<(), io::Error> {
-        if self.file.is_none() && self.memory.len() > SPOOL_MEMORY_LIMIT {
-            let (file, path) = create_temp_file().await?;
-            self.tmp_file.path = Some(path);
-            let mut writer = BufWriter::with_capacity(STREAM_CHUNK_SIZE, file);
-            writer.write_all(&self.memory).await?;
-            self.memory = Vec::new();
-            self.file = Some(writer);
-        }
-        Ok(())
-    }
-
-    /// Returns the spooled value as a reader in the order memcached expects,
-    /// the `header_len` bytes of envelope header followed by the payload,
-    /// together with its length and the guard of the temporary file.
-    async fn into_reader(
-        self,
-        header_len: usize,
-    ) -> Result<(u64, Box<dyn AsyncRead + Unpin + Send>, TempFileGuard), CacheError> {
-        match self.file {
-            Some(mut writer) => {
-                writer.flush().await?;
-                let mut file = writer.into_inner();
-                let len = file.metadata().await?.len();
-                let payload_len = payload_len(len, header_len)?;
-                file.seek(SeekFrom::Start(payload_len)).await?;
-                let mut header = vec![0u8; header_len];
-                file.read_exact(&mut header).await?;
-                file.seek(SeekFrom::Start(0)).await?;
-                let reader = Cursor::new(header).chain(file.take(payload_len));
-                Ok((len, Box::new(reader), self.tmp_file))
-            }
-            None => {
-                let bytes = Bytes::from(self.memory);
-                let payload_len = payload_len(bytes.len() as u64, header_len)? as usize;
-                let reader = Cursor::new(bytes.slice(payload_len..))
-                    .chain(Cursor::new(bytes.slice(..payload_len)));
-                Ok((bytes.len() as u64, Box::new(reader), self.tmp_file))
-            }
-        }
-    }
-}
-
-/// Length of the payload in a spool of `total` bytes that ends with
-/// `header_len` bytes of envelope header.
-fn payload_len(total: u64, header_len: usize) -> Result<u64, CacheError> {
-    total
-        .checked_sub(header_len as u64)
-        .ok_or_else(|| CacheError::backend("spooled value is shorter than its header"))
-}
-
-/// Removes the temporary spool file on error or future cancellation.
-#[derive(Default)]
-struct TempFileGuard {
-    path: Option<PathBuf>,
-}
-
-impl TempFileGuard {
-    async fn remove(mut self) {
-        if let Some(path) = self.path.take() {
-            let _ = tokio::fs::remove_file(path).await;
-        }
-    }
-}
-
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        if let Some(path) = self.path.take() {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-}
-
-async fn create_temp_file() -> Result<(File, PathBuf), io::Error> {
-    let dir = std::env::temp_dir();
-    loop {
-        let path = dir.join(format!(
-            "rbcs-server-memcache-{:016x}.tmp",
-            rand::random::<u64>()
-        ));
-        match OpenOptions::new()
-            .create_new(true)
-            .read(true)
-            .write(true)
-            .open(&path)
-            .await
-        {
-            Ok(file) => return Ok((file, path)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-struct ServerPool {
-    host: String,
-    port: u16,
-    timeout: Duration,
-    max_connections: usize,
-    idle: Mutex<Vec<TcpStream>>,
-}
-
-impl ServerPool {
-    fn endpoint(&self) -> String {
-        format!("{}:{}", self.host, self.port)
-    }
-
-    async fn acquire(&self) -> Result<TcpStream, CacheError> {
-        if let Some(stream) = self.idle.lock().unwrap_or_else(|e| e.into_inner()).pop() {
-            return Ok(stream);
-        }
-        let stream = tokio::time::timeout(
-            self.timeout,
-            TcpStream::connect((self.host.as_str(), self.port)),
-        )
-        .await
-        .map_err(|_| {
-            CacheError::backend(format!(
-                "connection to memcache {} timed out",
-                self.endpoint()
-            ))
-        })?
-        .map_err(|error| {
-            CacheError::backend(format!(
-                "cannot connect to memcache {}: {error}",
-                self.endpoint()
-            ))
-        })?;
-        let _ = stream.set_nodelay(true);
-        Ok(stream)
-    }
-
-    fn release(&self, stream: TcpStream) {
-        let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
-        if idle.len() < self.max_connections {
-            idle.push(stream);
-        }
-    }
-
-    /// Sends a request carrying `value_len` bytes read from `value` and
-    /// returns the complete response, releasing the connection afterwards.
-    async fn execute<V: AsyncRead + Unpin + Send>(
-        &self,
-        opcode: u8,
-        key: &[u8],
-        extras: &[u8],
-        value: &mut V,
-        value_len: u64,
-    ) -> Result<(u16, Vec<u8>), CacheError> {
-        let mut stream = self.acquire().await?;
-        let result = tokio::time::timeout(self.timeout, async {
-            write_request(&mut stream, opcode, key, extras, value, value_len).await?;
-            let (status, body_len) = read_response_header(&mut stream).await?;
-            let mut body = vec![0u8; body_len];
-            stream.read_exact(&mut body).await?;
-            Ok((status, body))
-        })
-        .await;
-        match result {
-            Ok(Ok(response)) => {
-                self.release(stream);
-                Ok(response)
-            }
-            Ok(Err(error)) => Err(error),
-            Err(_) => Err(CacheError::backend(format!(
-                "memcache request to {} timed out",
-                self.endpoint()
-            ))),
-        }
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err(CacheError::backend(format!(
+            "memcache request to {} timed out",
+            pool.endpoint()
+        ))),
     }
 }
 
@@ -394,7 +125,7 @@ async fn write_request<V: AsyncRead + Unpin>(
     stream.write_all(extras).await?;
     stream.write_all(key).await?;
     let mut remaining = value_len;
-    let mut buf = vec![0u8; STREAM_CHUNK_SIZE.min(remaining as usize)];
+    let mut buf = vec![0u8; backend::STREAM_CHUNK_SIZE.min(remaining as usize)];
     while remaining > 0 {
         let read = value.read(&mut buf).await?;
         if read == 0 {
@@ -421,147 +152,6 @@ async fn read_response_header(stream: &mut TcpStream) -> Result<(u16, usize), Ca
         u32::from_be_bytes([response[8], response[9], response[10], response[11]]) as usize;
     trace!(status, body_len, "memcache response received");
     Ok((status, body_len))
-}
-
-/// Reads the envelope header at the start of a GET response body, behind the
-/// 4 bytes of extras that memcached prepends to the value.
-async fn read_envelope_header(
-    stream: &mut TcpStream,
-    body_len: usize,
-) -> Result<envelope::Header, CacheError> {
-    let fixed = 4 + envelope::HEADER_LEN;
-    if body_len < fixed {
-        return Err(CacheError::backend("truncated memcache GET response"));
-    }
-    let mut bytes = vec![0u8; fixed];
-    stream.read_exact(&mut bytes).await?;
-    let metadata_len = envelope::peek_metadata_len(&bytes[4..])? as usize;
-    if body_len - fixed < metadata_len {
-        return Err(CacheError::backend("truncated memcache GET response"));
-    }
-    bytes.resize(fixed + metadata_len, 0);
-    stream.read_exact(&mut bytes[fixed..]).await?;
-    envelope::decode_header(&bytes[4..])
-}
-
-/// Reads from the connection, failing when no data arrives within `timeout`.
-async fn read_chunk(
-    stream: &mut TcpStream,
-    timeout: Duration,
-    buf: &mut [u8],
-) -> io::Result<usize> {
-    match tokio::time::timeout(timeout, stream.read(buf)).await {
-        Ok(result) => result,
-        Err(_) => Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "memcache response timed out",
-        )),
-    }
-}
-
-/// Reads and discards `len` bytes so that the connection can be reused.
-async fn drain(
-    stream: &mut TcpStream,
-    timeout: Duration,
-    buf: &mut [u8],
-    mut len: usize,
-) -> io::Result<()> {
-    while len > 0 {
-        let want = buf.len().min(len);
-        let read = read_chunk(stream, timeout, &mut buf[..want]).await?;
-        if read == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "memcache closed the connection mid-response",
-            ));
-        }
-        len -= read;
-    }
-    Ok(())
-}
-
-/// Forwards a decoded chunk, failing once the receiver has been dropped.
-async fn forward(sender: &mpsc::Sender<io::Result<Bytes>>, chunk: Bytes) -> io::Result<()> {
-    if !chunk.is_empty() {
-        sender.send(Ok(chunk)).await.map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "the value is no longer being read",
-            )
-        })?;
-    }
-    Ok(())
-}
-
-/// Streams the payload of a GET response, decompressing it on the fly, and
-/// returns the connection to the pool once the payload has been read to the
-/// end. A connection whose payload is abandoned is closed instead, so that a
-/// pending response can never be mistaken for the next one.
-fn stream_payload(
-    stream: TcpStream,
-    pool: Arc<ServerPool>,
-    len: usize,
-    compressed: bool,
-) -> ByteStream {
-    let (sender, receiver) = mpsc::channel::<io::Result<Bytes>>(1);
-    tokio::spawn(async move {
-        let mut decoder = if compressed {
-            Some(ZlibDecoder::new(Vec::new()))
-        } else {
-            None
-        };
-        let mut stream = stream;
-        let mut buf = vec![0u8; STREAM_CHUNK_SIZE.min(len)];
-        let mut remaining = len;
-        let result = async {
-            while remaining > 0 {
-                let want = buf.len().min(remaining);
-                let read = read_chunk(&mut stream, pool.timeout, &mut buf[..want]).await?;
-                if read == 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "memcache closed the connection mid-response",
-                    ));
-                }
-                remaining -= read;
-                let chunk = match &mut decoder {
-                    None => Bytes::copy_from_slice(&buf[..read]),
-                    Some(decoder) => {
-                        decoder.write_all(&buf[..read]).await?;
-                        Bytes::from(std::mem::take(decoder.get_mut()))
-                    }
-                };
-                forward(&sender, chunk).await?;
-            }
-            if let Some(decoder) = &mut decoder {
-                decoder.shutdown().await?;
-                forward(&sender, Bytes::from(std::mem::take(decoder.get_mut()))).await?;
-            }
-            Ok(())
-        }
-        .await;
-        match result {
-            Ok(()) => pool.release(stream),
-            // Nobody reads the value anymore, typically a HEAD request: discard
-            // the rest of the response so that the connection stays reusable.
-            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
-                if drain(&mut stream, pool.timeout, &mut buf, remaining)
-                    .await
-                    .is_ok()
-                {
-                    pool.release(stream);
-                }
-            }
-            Err(error) => {
-                warn!(error = %error, "failed to read a value from memcache");
-                let _ = sender.send(Err(error)).await;
-            }
-        }
-    });
-    Box::pin(futures_util::stream::unfold(
-        receiver,
-        |mut receiver| async move { receiver.recv().await.map(|item| (item, receiver)) },
-    ))
 }
 
 /// Encodes the expiry for the memcached protocol: values up to 30 days are
@@ -632,8 +222,8 @@ impl MemcacheBackend {
             )));
         }
         let pool = Arc::clone(self.select(storage_key));
-        let mut stream = pool.acquire().await?;
-        let fetched = tokio::time::timeout(pool.timeout, async {
+        let (mut stream, _) = pool.acquire().await?;
+        let fetched = tokio::time::timeout(pool.timeout(), async {
             write_request(
                 &mut stream,
                 OP_GET,
@@ -646,7 +236,14 @@ impl MemcacheBackend {
             let (status, body_len) = read_response_header(&mut stream).await?;
             match status {
                 STATUS_SUCCESS => {
-                    let header = read_envelope_header(&mut stream, body_len).await?;
+                    // memcached prepends 4 bytes of extras to the value.
+                    if body_len < 4 + envelope::HEADER_LEN {
+                        return Err(CacheError::backend("truncated memcache GET response"));
+                    }
+                    let header = backend::read_envelope_header(&mut stream, 4).await?;
+                    if header.len + 4 > body_len {
+                        return Err(CacheError::backend("truncated memcache GET response"));
+                    }
                     Ok(Some((header, body_len)))
                 }
                 STATUS_KEY_NOT_FOUND => {
@@ -668,7 +265,14 @@ impl MemcacheBackend {
         let payload_len = body_len - 4 - header.len;
         Ok(Some(CachedValue {
             metadata: header.metadata,
-            body: stream_payload(stream, pool, payload_len, header.compressed),
+            body: backend::stream_payload(
+                stream,
+                payload_len,
+                0,
+                header.compressed,
+                pool.timeout(),
+                move |stream| pool.release(stream),
+            ),
         }))
     }
 
@@ -686,14 +290,19 @@ impl MemcacheBackend {
                 storage_key.len()
             )));
         }
-        let (spool, header_len) = self.spool_value(metadata, body).await?;
+        let (spool, header_len) = backend::spool_value(metadata, body, self.compression).await?;
         let (len, mut value, tmp_file) = spool.into_reader(header_len).await?;
         let mut extras = [0u8; 8];
         extras[4..8].copy_from_slice(&encode_expiry(self.max_age).to_be_bytes());
-        let result = self
-            .select(storage_key)
-            .execute(OP_SET, storage_key, &extras, &mut value, len)
-            .await;
+        let result = execute(
+            self.select(storage_key),
+            OP_SET,
+            storage_key,
+            &extras,
+            &mut value,
+            len,
+        )
+        .await;
         tmp_file.remove().await;
         let (status, _) = result?;
         if status != STATUS_SUCCESS {
@@ -706,8 +315,13 @@ impl MemcacheBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bytes::Bytes;
+    use futures_util::StreamExt;
+    use rbcs_common::backend::{SPOOL_MEMORY_LIMIT, STREAM_CHUNK_SIZE, select_index};
     use rbcs_common::config::MemcacheServerConfig;
     use std::collections::HashMap;
+    use std::io;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
@@ -970,37 +584,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spool_keeps_small_values_in_memory_and_spills_large_ones() {
-        for (data, spills) in [
-            (vec![7u8; 100], false),
-            (random_bytes(SPOOL_MEMORY_LIMIT + 1), true),
-        ] {
-            let mut spool = Spool::default();
-            for chunk in data.chunks(STREAM_CHUNK_SIZE) {
-                spool.write_all(chunk).await.unwrap();
-                spool.spill().await.unwrap();
-            }
-            assert_eq!(spool.file.is_some(), spills);
-            // The header is written once the value is complete, so it ends up
-            // behind the payload and is read back in front of it.
-            let header = envelope::encode_header(&CacheValueMetadata::default(), false).unwrap();
-            spool.write_all(&header).await.unwrap();
-            let mut expected = header.clone();
-            expected.extend_from_slice(&data);
-            let (len, mut reader, tmp_file) = spool.into_reader(header.len()).await.unwrap();
-            assert_eq!(len, expected.len() as u64);
-            let mut read_back = Vec::new();
-            reader.read_to_end(&mut read_back).await.unwrap();
-            assert_eq!(read_back, expected);
-            let path = tmp_file.path.clone();
-            tmp_file.remove().await;
-            if let Some(path) = path {
-                assert!(!path.exists());
-            }
-        }
-    }
-
-    #[tokio::test]
     async fn streamed_get_returns_the_connection_to_the_pool() {
         let (address, accepted) = spawn_mock_server().await;
         let backend = MemcacheBackend::new(&config(address)).unwrap();
@@ -1038,7 +621,7 @@ mod tests {
     async fn assert_connection_reused(backend: &MemcacheBackend) {
         let pool = Arc::clone(backend.select(b"some/key"));
         tokio::time::timeout(Duration::from_secs(5), async {
-            while pool.idle.lock().unwrap().is_empty() {
+            while pool.idle_connections() == 0 {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
         })

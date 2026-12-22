@@ -22,7 +22,7 @@ use crate::sigv4::{EMPTY_SHA256, SigV4Signer, encode_key, format_amz_date};
 pub const EXPIRES_METADATA: &str = "x-amz-meta-expires";
 
 /// Chunk size used when streaming files and responses.
-pub const STREAM_CHUNK_SIZE: usize = 64 * 1024;
+pub use rbcs_common::backend::STREAM_CHUNK_SIZE;
 
 pub struct S3Client {
     http: reqwest::Client,

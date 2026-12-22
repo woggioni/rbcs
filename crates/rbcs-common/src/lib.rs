@@ -9,7 +9,10 @@
 //! * password hashing ([`password`])
 //! * logging setup ([`logging`])
 //! * byte-size parsing ([`bytesize`])
+//! * connection pooling, value spooling and streamed reads for the remote
+//!   cache backends ([`backend`])
 
+pub mod backend;
 pub mod bytesize;
 pub mod cidr;
 pub mod config;

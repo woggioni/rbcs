@@ -22,19 +22,11 @@ use tokio::io::AsyncWriteExt;
 use rbcs_api::envelope;
 use rbcs_api::{ByteStream, CacheBackend, CacheError, CacheValueMetadata, CachedValue};
 use rbcs_common::ConfigError;
+use rbcs_common::backend::{compression_level, select_index};
 use rbcs_common::config::{RedisCacheConfig, RedisServerConfig};
 use rbcs_common::digest::{Digest as _, Md5, hex};
 use rbcs_common::keys::KeyMapper;
 use tracing::Instrument as _;
-
-/// Maps the configured compression level to an `async-compression` level.
-fn compression_level(level: i32) -> async_compression::Level {
-    match level {
-        -1 => async_compression::Level::Default,
-        0 => async_compression::Level::Precise(0),
-        other => async_compression::Level::Precise(other),
-    }
-}
 
 pub struct RedisBackend {
     connections: Vec<ConnectionManager>,
@@ -113,25 +105,6 @@ impl RedisBackend {
         value.extend_from_slice(&payload);
         Ok(value)
     }
-}
-
-/// Distributes keys among `count` servers with the XOR checksum used by the
-/// original implementation.
-fn select_index(key: &[u8], count: usize) -> usize {
-    if count <= 1 {
-        return 0;
-    }
-    let mut checksum: i32 = 0;
-    let mut index = 0;
-    while key.len() - index > 4 {
-        checksum ^= i32::from_be_bytes(key[index..index + 4].try_into().expect("4 bytes"));
-        index += 4;
-    }
-    while index < key.len() {
-        checksum ^= i32::from(key[index]);
-        index += 1;
-    }
-    checksum.rem_euclid(count as i32) as usize
 }
 
 fn connection_info(server: &RedisServerConfig) -> redis::ConnectionInfo {

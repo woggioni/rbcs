@@ -298,7 +298,7 @@ The workspace is organized as:
 | Crate | Contents |
 |---|---|
 | `rbcs-api` | backend trait, message types, value envelope |
-| `rbcs-common` | TOML configuration, CIDR/digest/password helpers, logging |
+| `rbcs-common` | TOML configuration, CIDR/digest/password helpers, logging, remote-backend plumbing (connection pool, value spooling, streamed reads) |
 | `rbcs-server` | HTTP server, authentication, throttling, in-memory and filesystem caches |
 | `rbcs-server-redis` | Redis backend (feature `redis`) |
 | `rbcs-server-memcache` | Memcached binary protocol backend (feature `memcache`) |

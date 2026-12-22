@@ -11,11 +11,12 @@ description = "Memcache cache backend for RBCS"
 rbcs-api = { path = "../rbcs-api" }
 rbcs-common = { path = "../rbcs-common" }
 
-async-compression.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
-rand.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+rand.workspace = true
