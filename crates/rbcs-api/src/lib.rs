@@ -24,13 +24,19 @@ pub type ByteStream = Pin<Box<dyn Stream<Item = std::io::Result<Bytes>> + Send>>
 /// Metadata stored alongside a cache value.
 ///
 /// The metadata mirrors the information carried by the headers of the `PUT`
-/// request that created the value.
+/// request that created the value, plus the `ETag` the backend derives from
+/// the value while storing it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CacheValueMetadata {
     /// Value of the `Content-Disposition` header of the original request.
     pub content_disposition: Option<String>,
     /// Value of the `Content-Type` header of the original request.
     pub mime_type: Option<String>,
+    /// Lowercase MD5 hex digest of the value, served as the `ETag` on reads.
+    ///
+    /// Set by the cache backend while the value is stored. It is absent for
+    /// values written before the field existed.
+    pub etag: Option<String>,
 }
 
 impl CacheValueMetadata {
@@ -38,6 +44,7 @@ impl CacheValueMetadata {
         Self {
             content_disposition,
             mime_type,
+            etag: None,
         }
     }
 }

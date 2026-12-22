@@ -34,7 +34,7 @@ use rbcs_api::envelope;
 use rbcs_api::{ByteStream, CacheBackend, CacheError, CacheValueMetadata, CachedValue};
 use rbcs_common::ConfigError;
 use rbcs_common::config::S3CacheConfig;
-use rbcs_common::digest;
+use rbcs_common::digest::{self, Md5};
 
 mod client;
 pub mod sigv4;
@@ -285,9 +285,8 @@ impl S3Backend {
     ) -> Result<(), CacheError> {
         let object_key = self.object_key(key);
         let (file, guard) = create_temp_file().await?;
-        let (mut file, payload_hash, content_length) =
-            write_envelope_to_file(file, &metadata, body, self.compression).await?;
-        file.seek(SeekFrom::Start(0)).await?;
+        let (file, payload_hash, content_length) =
+            write_envelope_to_file(file, metadata, body, self.compression).await?;
 
         let expires = humantime::format_rfc3339(SystemTime::now() + self.max_age).to_string();
         let (response, _permit) = self
@@ -316,20 +315,29 @@ impl S3Backend {
     }
 }
 
+/// Writes the envelope for `metadata` and `body` to `file` and returns the file
+/// rewound to its start along with the SHA-256 hex of its content and its
+/// length, which the signed upload needs up front.
 async fn write_envelope_to_file(
     file: File,
-    metadata: &CacheValueMetadata,
+    mut metadata: CacheValueMetadata,
     mut body: ByteStream,
     compression: Option<i32>,
 ) -> Result<(File, String, u64), CacheError> {
-    let header = envelope::encode_header(metadata, compression.is_some())?;
-    let mut hashing = HashingWriter::new(BufWriter::with_capacity(STREAM_CHUNK_SIZE, file));
-    hashing.write_all(&header).await?;
-    let hashing = match compression {
+    // The ETag is only known once the body has been consumed, so the header
+    // is written with a same-length placeholder and rewritten in place.
+    metadata.etag = Some(envelope::PLACEHOLDER_ETAG.to_owned());
+    let placeholder = envelope::encode_header(&metadata, compression.is_some())?;
+    let mut file = BufWriter::with_capacity(STREAM_CHUNK_SIZE, file);
+    file.write_all(&placeholder).await?;
+    let mut etag = Md5::new();
+    let mut file = match compression {
         Some(level) => {
-            let mut encoder = ZlibEncoder::with_quality(hashing, compression_level(level));
+            let mut encoder = ZlibEncoder::with_quality(file, compression_level(level));
             while let Some(chunk) = body.next().await {
-                encoder.write_all(&chunk?).await?;
+                let chunk = chunk?;
+                etag.update(&chunk);
+                encoder.write_all(&chunk).await?;
             }
             encoder.shutdown().await.map_err(|error| {
                 CacheError::backend(format!("failed to compress value: {error}"))
@@ -338,14 +346,28 @@ async fn write_envelope_to_file(
         }
         None => {
             while let Some(chunk) = body.next().await {
-                hashing.write_all(&chunk?).await?;
+                let chunk = chunk?;
+                etag.update(&chunk);
+                file.write_all(&chunk).await?;
             }
-            hashing.flush().await?;
-            hashing
+            file
         }
     };
-    let (writer, hash, written) = hashing.finish();
-    Ok((writer.into_inner(), hash, written))
+    file.flush().await?;
+    metadata.etag = Some(digest::hex(&etag.finalize()));
+    let header = envelope::encode_header(&metadata, compression.is_some())?;
+    debug_assert_eq!(header.len(), placeholder.len());
+    let mut file = file.into_inner();
+    file.seek(SeekFrom::Start(0)).await?;
+    file.write_all(&header).await?;
+    // The upload is signed over its final bytes, so the spooled file is
+    // hashed in one pass now that the header is complete.
+    file.seek(SeekFrom::Start(0)).await?;
+    let mut hashing = HashingWriter::new(tokio::io::sink());
+    let content_length = tokio::io::copy(&mut file, &mut hashing).await?;
+    let (_, payload_hash, _) = hashing.finish();
+    file.seek(SeekFrom::Start(0)).await?;
+    Ok((file, payload_hash, content_length))
 }
 
 async fn create_temp_file() -> Result<(File, TempFileGuard), std::io::Error> {
@@ -387,7 +409,8 @@ impl Drop for TempFileGuard {
     }
 }
 
-/// Wraps an `AsyncWrite` to compute SHA-256 and byte count while writing.
+/// Wraps an `AsyncWrite` to compute SHA-256 and byte count of everything
+/// written through it, as done when hashing the spooled upload file.
 struct HashingWriter<W> {
     inner: W,
     hasher: Sha256,

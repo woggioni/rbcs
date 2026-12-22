@@ -12,6 +12,7 @@
 //! Writes are atomic: data is written to a temporary file and renamed into
 //! place. A background task deletes entries older than `max-age`.
 
+use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
@@ -22,7 +23,7 @@ use base64::Engine as _;
 use bytes::Bytes;
 use futures_util::{StreamExt, TryStreamExt};
 use tokio::fs;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::io::ReaderStream;
@@ -31,6 +32,7 @@ use rbcs_api::envelope;
 use rbcs_api::{ByteStream, CacheBackend, CacheError, CacheValueMetadata, CachedValue};
 use rbcs_common::ConfigError;
 use rbcs_common::config::FileSystemCacheConfig;
+use rbcs_common::digest::{Digest as _, Md5, hex};
 
 use super::{KeyMapper, compression_level};
 
@@ -96,34 +98,47 @@ impl FileSystemCache {
         &self,
         tmp: &Path,
         destination: &Path,
-        metadata: &CacheValueMetadata,
+        mut metadata: CacheValueMetadata,
         body: ByteStream,
     ) -> Result<(), CacheError> {
-        let header = envelope::encode_header(metadata, self.compression.is_some())?;
+        // The ETag is only known once the body has been consumed, so the header
+        // is written with a same-length placeholder and rewritten in place.
+        metadata.etag = Some(envelope::PLACEHOLDER_ETAG.to_owned());
+        let placeholder = envelope::encode_header(&metadata, self.compression.is_some())?;
 
         let mut file = fs::File::create(tmp).await?;
-        file.write_all(&header).await?;
+        file.write_all(&placeholder).await?;
+        let mut etag = Md5::new();
         let mut body = body;
-        match self.compression {
+        let mut file = match self.compression {
             Some(level) => {
                 let mut writer = ZlibEncoder::with_quality(file, compression_level(level));
                 while let Some(chunk) = body.next().await {
-                    writer.write_all(&chunk?).await?;
+                    let chunk = chunk?;
+                    etag.update(&chunk);
+                    writer.write_all(&chunk).await?;
                 }
                 tokio::io::AsyncWriteExt::shutdown(&mut writer)
                     .await
                     .map_err(|e| CacheError::backend(format!("failed to compress value: {e}")))?;
-                let file = writer.into_inner();
-                drop(file);
+                writer.into_inner()
             }
             None => {
                 while let Some(chunk) = body.next().await {
-                    file.write_all(&chunk?).await?;
+                    let chunk = chunk?;
+                    etag.update(&chunk);
+                    file.write_all(&chunk).await?;
                 }
                 file.flush().await?;
-                drop(file);
+                file
             }
-        }
+        };
+        metadata.etag = Some(hex(&etag.finalize()));
+        let header = envelope::encode_header(&metadata, self.compression.is_some())?;
+        debug_assert_eq!(header.len(), placeholder.len());
+        file.seek(SeekFrom::Start(0)).await?;
+        file.write_all(&header).await?;
+        drop(file);
         fs::rename(tmp, destination).await?;
         Ok(())
     }
@@ -186,7 +201,7 @@ impl CacheBackend for FileSystemCache {
         let tmp = self
             .root
             .join(format!(".tmp-{:016x}", rand::random::<u64>()));
-        match self.write_file(&tmp, &destination, &metadata, body).await {
+        match self.write_file(&tmp, &destination, metadata, body).await {
             Ok(()) => Ok(()),
             Err(error) => {
                 let _ = fs::remove_file(&tmp).await;
@@ -287,7 +302,10 @@ mod tests {
                 .await
                 .unwrap();
             let value = cache.get("some/key").await.unwrap().unwrap();
-            assert_eq!(value.metadata, metadata);
+            let mut expected = metadata.clone();
+            expected.etag =
+                Some(rbcs_common::digest::digest_hex("MD5", b"payload payload payload").unwrap());
+            assert_eq!(value.metadata, expected);
             assert_eq!(collect(value).await, b"payload payload payload");
             assert!(cache.get("other").await.unwrap().is_none());
             cache.close().await.unwrap();

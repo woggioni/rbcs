@@ -23,6 +23,10 @@ pub const FLAG_COMPRESSED: u8 = 1;
 pub const HEADER_LEN: usize = 4 + 1 + 1 + 4;
 /// Maximum accepted metadata size.
 pub const MAX_METADATA_LEN: u32 = 1 << 20;
+/// ETag placeholder with the same encoded length as any real one, for headers
+/// that must be written before the value's digest is known and are rewritten
+/// in place afterwards.
+pub const PLACEHOLDER_ETAG: &str = "00000000000000000000000000000000";
 
 /// Decoded envelope header.
 #[derive(Debug)]
@@ -61,13 +65,41 @@ pub fn decode_header(bytes: &[u8]) -> Result<Header, CacheError> {
             "corrupt cache value: truncated metadata",
         ));
     }
-    let metadata: CacheValueMetadata = postcard::from_bytes(&bytes[HEADER_LEN..header_len])
-        .map_err(|e| CacheError::backend(format!("corrupt cache value: {e}")))?;
-    Ok(Header {
+    decode_metadata(&bytes[HEADER_LEN..header_len]).map(|metadata| Header {
         metadata,
         compressed: bytes[5] & FLAG_COMPRESSED != 0,
         len: header_len,
     })
+}
+
+/// Metadata layout used before the `etag` field existed.
+#[derive(serde::Deserialize)]
+struct LegacyMetadata {
+    content_disposition: Option<String>,
+    mime_type: Option<String>,
+}
+
+fn decode_metadata(bytes: &[u8]) -> Result<CacheValueMetadata, CacheError> {
+    if let Ok(metadata) = postcard::from_bytes(bytes) {
+        return Ok(metadata);
+    }
+    // Values written before the `etag` field existed. postcard ignores trailing
+    // bytes, so the old layout is only accepted when it covers all of `bytes`.
+    match postcard::take_from_bytes(bytes)
+        .ok()
+        .filter(|(_, rest)| rest.is_empty())
+    {
+        Some((
+            LegacyMetadata {
+                content_disposition,
+                mime_type,
+            },
+            _,
+        )) => Ok(CacheValueMetadata::new(content_disposition, mime_type)),
+        None => Err(CacheError::backend(
+            "corrupt cache value: unknown metadata layout",
+        )),
+    }
 }
 
 /// Validates the fixed part of an envelope header and returns the metadata
@@ -115,5 +147,50 @@ mod tests {
         let mut valid = encode_header(&CacheValueMetadata::default(), false).unwrap();
         valid[0] = b'X';
         assert!(decode_header(&valid).is_err());
+    }
+
+    #[test]
+    fn decodes_values_written_before_etags() {
+        #[derive(serde::Serialize)]
+        struct Legacy {
+            content_disposition: Option<String>,
+            mime_type: Option<String>,
+        }
+        let mut header = b"RBCS\x01\x00".to_vec();
+        let metadata = postcard::to_allocvec(&Legacy {
+            content_disposition: Some("inline".into()),
+            mime_type: Some("text/plain".into()),
+        })
+        .unwrap();
+        header.extend_from_slice(&(metadata.len() as u32).to_le_bytes());
+        header.extend_from_slice(&metadata);
+
+        let decoded = decode_header(&header).unwrap();
+        assert_eq!(
+            decoded.metadata,
+            CacheValueMetadata::new(Some("inline".into()), Some("text/plain".into()))
+        );
+    }
+
+    #[test]
+    fn truncated_etag_is_not_mistaken_for_a_legacy_value() {
+        let metadata = CacheValueMetadata {
+            etag: Some(PLACEHOLDER_ETAG.to_owned()),
+            ..Default::default()
+        };
+        let header = encode_header(&metadata, false).unwrap();
+        assert!(decode_header(&header[..header.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn placeholder_etag_keeps_the_header_length() {
+        let mut metadata = CacheValueMetadata::new(Some("inline".into()), None);
+        metadata.etag = Some(PLACEHOLDER_ETAG.to_owned());
+        let placeholder = encode_header(&metadata, true).unwrap();
+        metadata.etag = Some("5eb63bbbe01eeed093cb22bb8f5acdc3".to_owned());
+        assert_eq!(
+            placeholder.len(),
+            encode_header(&metadata, true).unwrap().len()
+        );
     }
 }

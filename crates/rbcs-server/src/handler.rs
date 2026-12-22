@@ -10,7 +10,9 @@ use bytes::Bytes;
 use futures_core::Stream;
 use futures_util::{StreamExt, TryStreamExt};
 use hyper::body::Incoming;
-use hyper::header::{ACCEPT_ENCODING, CONNECTION, CONTENT_DISPOSITION, CONTENT_TYPE, VARY};
+use hyper::header::{
+    ACCEPT_ENCODING, CONNECTION, CONTENT_DISPOSITION, CONTENT_TYPE, ETAG, IF_NONE_MATCH, VARY,
+};
 use hyper::http::Uri;
 use hyper::{Method, Request, Response, StatusCode, Version};
 use tokio::io::BufReader;
@@ -146,6 +148,21 @@ async fn get(
     match state.backend.get(&key).await {
         Ok(Some(value)) => {
             debug!(key = %key, "cache hit");
+            // A negotiated transfer encoding changes the bytes sent, so the
+            // ETag of such responses is weak (RFC 9110 §8.8.1).
+            let etag = value.metadata.etag.as_deref().map(|etag| {
+                if encoding.is_some() {
+                    format!("W/\"{etag}\"")
+                } else {
+                    format!("\"{etag}\"")
+                }
+            });
+            if let Some(etag) = &etag
+                && matches_if_none_match(request.headers(), etag)
+            {
+                debug!(key = %key, "value not modified");
+                return Ok(not_modified(etag));
+            }
             let mut builder = Response::builder().status(StatusCode::OK).header(
                 CONTENT_TYPE,
                 value
@@ -154,6 +171,9 @@ async fn get(
                     .as_deref()
                     .unwrap_or("application/octet-stream"),
             );
+            if let Some(etag) = etag {
+                builder = builder.header(ETAG, etag);
+            }
             if let Some(disposition) = &value.metadata.content_disposition {
                 builder = builder.header(CONTENT_DISPOSITION, disposition);
             }
@@ -180,6 +200,31 @@ async fn get(
             Err(HttpError::unavailable("cache backend failure"))
         }
     }
+}
+
+/// Tells whether `If-None-Match` matches `etag` with the weak comparison of
+/// RFC 9110 §13.1.2, which ignores the `W/` prefix on either side.
+fn matches_if_none_match(headers: &hyper::HeaderMap, etag: &str) -> bool {
+    let Some(field) = headers
+        .get(IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    let opaque = etag.strip_prefix("W/").unwrap_or(etag);
+    field.split(',').any(|candidate| {
+        let candidate = candidate.trim();
+        candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == opaque
+    })
+}
+
+/// Builds the `304` response for a value the client already holds.
+fn not_modified(etag: &str) -> Response<ResponseBody> {
+    Response::builder()
+        .status(StatusCode::NOT_MODIFIED)
+        .header(ETAG, etag)
+        .body(full_body(Bytes::new()))
+        .expect("static response is valid")
 }
 
 async fn put(
@@ -449,5 +494,22 @@ mod tests {
         assert_eq!(preferred_encoding(&headers), Some(Encoding::Deflate));
         headers.insert(ACCEPT_ENCODING, "identity".parse().unwrap());
         assert_eq!(preferred_encoding(&headers), None);
+    }
+
+    #[test]
+    fn if_none_match_uses_weak_comparison() {
+        let mut headers = hyper::HeaderMap::new();
+        assert!(!matches_if_none_match(&headers, "\"abc\""));
+        headers.insert(IF_NONE_MATCH, "\"abc\"".parse().unwrap());
+        assert!(matches_if_none_match(&headers, "\"abc\""));
+        assert!(matches_if_none_match(&headers, "W/\"abc\""));
+        headers.insert(IF_NONE_MATCH, "W/\"abc\"".parse().unwrap());
+        assert!(matches_if_none_match(&headers, "\"abc\""));
+        headers.insert(IF_NONE_MATCH, "\"x\", \"abc\"".parse().unwrap());
+        assert!(matches_if_none_match(&headers, "\"abc\""));
+        headers.insert(IF_NONE_MATCH, "*".parse().unwrap());
+        assert!(matches_if_none_match(&headers, "\"abc\""));
+        headers.insert(IF_NONE_MATCH, "\"abcd\"".parse().unwrap());
+        assert!(!matches_if_none_match(&headers, "\"abc\""));
     }
 }

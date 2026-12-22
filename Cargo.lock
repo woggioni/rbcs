@@ -1633,7 +1633,6 @@ name = "rbcs-common"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
- "digest",
  "directories",
  "humantime",
  "humantime-serde",

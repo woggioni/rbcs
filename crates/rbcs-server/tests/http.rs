@@ -132,8 +132,18 @@ async fn put_and_get_roundtrip() {
         response.header("content-disposition"),
         Some("attachment; filename=\"x.bin\"")
     );
+    assert_eq!(response.header("etag"), Some(etag_of(&payload).as_str()));
 
     server.shutdown().await.unwrap();
+}
+
+/// The strong `ETag` rbcs derives for `value`: its quoted MD5, as S3 and
+/// RustFS do.
+fn etag_of(value: &[u8]) -> String {
+    format!(
+        "\"{}\"",
+        rbcs_common::digest::digest_hex("MD5", value).unwrap()
+    )
 }
 
 #[tokio::test]
@@ -175,6 +185,10 @@ async fn head_matches_get_headers_without_body() {
     assert_eq!(
         response.header("content-disposition"),
         Some("attachment; filename=\"x.bin\"")
+    );
+    assert_eq!(
+        response.header("etag"),
+        Some(etag_of(b"binary payload").as_str())
     );
 
     // The negotiated encoding is announced although nothing is sent.
@@ -368,6 +382,11 @@ async fn responses_are_compressed_when_accepted() {
     .await;
     assert_eq!(response.status, StatusCode::OK);
     assert_eq!(response.header("content-encoding"), Some("gzip"));
+    // The encoding changes the bytes, so the ETag is the weak form.
+    assert_eq!(
+        response.header("etag"),
+        Some(format!("W/{}", etag_of(&payload)).as_str())
+    );
     let mut decoder = flate2::read::GzDecoder::new(response.body.as_ref());
     let mut decompressed = Vec::new();
     std::io::Read::read_to_end(&mut decoder, &mut decompressed).unwrap();
@@ -375,9 +394,108 @@ async fn responses_are_compressed_when_accepted() {
 
     let response = request(address, Method::GET, "/key", Bytes::new(), &[]).await;
     assert_eq!(response.header("content-encoding"), None);
+    assert_eq!(response.header("etag"), Some(etag_of(&payload).as_str()));
     assert_eq!(response.body.as_ref(), payload.as_slice());
 
     server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn if_none_match_answers_304_for_a_known_etag() {
+    let server = start_server(None, memory_cache()).await;
+    let address = server.local_addr();
+    let payload = b"binary payload";
+    let etag = etag_of(payload);
+
+    let response = request(
+        address,
+        Method::PUT,
+        "/some/key",
+        Bytes::from_static(payload),
+        &[],
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::CREATED);
+
+    // `*` and the weak form match too (weak comparison, RFC 9110 §13.1.2).
+    for condition in ["*", etag.as_str(), &format!("W/{etag}")] {
+        let response = request(
+            address,
+            Method::GET,
+            "/some/key",
+            Bytes::new(),
+            &[("if-none-match", condition)],
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::NOT_MODIFIED, "{condition}");
+        assert!(response.body.is_empty(), "{condition}");
+        assert_eq!(response.header("etag"), Some(etag.as_str()), "{condition}");
+    }
+
+    // HEAD revalidates the same way.
+    let response = request(
+        address,
+        Method::HEAD,
+        "/some/key",
+        Bytes::new(),
+        &[("if-none-match", etag.as_str())],
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::NOT_MODIFIED);
+    assert!(response.body.is_empty());
+
+    // A stale tag gets the current value.
+    let response = request(
+        address,
+        Method::GET,
+        "/some/key",
+        Bytes::new(),
+        &[("if-none-match", "\"00000000000000000000000000000000\"")],
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.body.as_ref(), payload);
+
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn values_stored_before_etags_are_served_without_one() {
+    use base64::Engine as _;
+
+    let directory =
+        std::env::temp_dir().join(format!("rbcs-http-test-{:016x}", rand::random::<u64>()));
+    // Envelope written before the `etag` field existed: the two metadata
+    // fields of the original layout, both `None`.
+    let mut entry = b"RBCS\x01\x00\x02\x00\x00\x00\x00\x00".to_vec();
+    entry.extend_from_slice(b"legacy value");
+    let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("legacy");
+    let path = directory.join(&encoded[..2]).join(&encoded);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, &entry).unwrap();
+
+    let cache = CacheConfig::FileSystem(FileSystemCacheConfig {
+        path: Some(directory.clone()),
+        max_age: Duration::from_secs(3600),
+        digest: None,
+        enable_compression: true,
+        compression_level: -1,
+    });
+    let server = start_server(None, cache).await;
+    let response = request(
+        server.local_addr(),
+        Method::GET,
+        "/legacy",
+        Bytes::new(),
+        &[("if-none-match", "*")],
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.body, Bytes::from_static(b"legacy value"));
+    assert_eq!(response.header("etag"), None);
+
+    server.shutdown().await.unwrap();
+    let _ = std::fs::remove_dir_all(&directory);
 }
 
 #[tokio::test]

@@ -11,7 +11,6 @@ description = "Shared configuration and utility code for RBCS"
 rbcs-api = { path = "../rbcs-api" }
 
 base64.workspace = true
-digest = "0.10"
 directories.workspace = true
 humantime.workspace = true
 humantime-serde.workspace = true

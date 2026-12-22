@@ -381,7 +381,9 @@ async fn put_stores_signed_object_with_envelope_layout() {
 
     let header = envelope::decode_header(&stored.content).unwrap();
     assert!(header.compressed);
-    assert_eq!(header.metadata, metadata);
+    let mut expected = metadata;
+    expected.etag = Some(digest::digest_hex("MD5", &content).unwrap());
+    assert_eq!(header.metadata, expected);
     let mut decoded = Vec::new();
     ZlibDecoder::new(&stored.content[header.len..])
         .read_to_end(&mut decoded)
@@ -423,7 +425,9 @@ async fn get_streams_back_what_was_put() {
             .unwrap();
 
         let value = backend.get("some key/with space").await.unwrap().unwrap();
-        assert_eq!(value.metadata, metadata);
+        let mut expected = metadata;
+        expected.etag = Some(digest::digest_hex("MD5", &content).unwrap());
+        assert_eq!(value.metadata, expected);
         assert_eq!(collect_value(value).await, content);
         assert_eq!(
             stub.state
@@ -455,6 +459,11 @@ async fn empty_entry_round_trips() {
             .unwrap();
 
         let value = backend.get("key").await.unwrap().unwrap();
+        // The ETag of an empty value is the MD5 of zero bytes.
+        assert_eq!(
+            value.metadata.etag.as_deref(),
+            Some("d41d8cd98f00b204e9800998ecf8427e")
+        );
         assert!(collect_value(value).await.is_empty());
     }
 }

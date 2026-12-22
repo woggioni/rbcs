@@ -19,6 +19,7 @@ use tokio::task::JoinHandle;
 use rbcs_api::{ByteStream, CacheBackend, CacheError, CacheValueMetadata, CachedValue};
 use rbcs_common::ConfigError;
 use rbcs_common::config::InMemoryCacheConfig;
+use rbcs_common::digest::{Digest as _, Md5, hex};
 
 use super::{KeyMapper, compression_level};
 
@@ -104,26 +105,33 @@ impl MemoryCache {
         Ok(cache)
     }
 
-    async fn store(&self, body: ByteStream) -> Result<Bytes, CacheError> {
+    /// Collects `body` into the stored payload, returning it with the MD5
+    /// hasher fed with the uncompressed value.
+    async fn store(&self, body: ByteStream) -> Result<(Bytes, Md5), CacheError> {
+        let mut etag = Md5::new();
         match self.compression {
             None => {
                 let mut collected = Vec::new();
                 let mut body = body;
                 while let Some(chunk) = body.next().await {
-                    collected.extend_from_slice(&chunk?);
+                    let chunk = chunk?;
+                    etag.update(&chunk);
+                    collected.extend_from_slice(&chunk);
                 }
-                Ok(Bytes::from(collected))
+                Ok((Bytes::from(collected), etag))
             }
             Some(level) => {
                 let mut encoder = ZlibEncoder::with_quality(Vec::new(), compression_level(level));
                 let mut body = body;
                 while let Some(chunk) = body.next().await {
-                    encoder.write_all(&chunk?).await?;
+                    let chunk = chunk?;
+                    etag.update(&chunk);
+                    encoder.write_all(&chunk).await?;
                 }
                 tokio::io::AsyncWriteExt::shutdown(&mut encoder)
                     .await
                     .map_err(|e| CacheError::backend(format!("failed to compress value: {e}")))?;
-                Ok(Bytes::from(encoder.into_inner()))
+                Ok((Bytes::from(encoder.into_inner()), etag))
             }
         }
     }
@@ -181,11 +189,12 @@ impl CacheBackend for MemoryCache {
     async fn put(
         &self,
         key: &str,
-        metadata: CacheValueMetadata,
+        mut metadata: CacheValueMetadata,
         body: ByteStream,
     ) -> Result<(), CacheError> {
         let key = self.keys.map(key);
-        let payload = self.store(body).await?;
+        let (payload, etag) = self.store(body).await?;
+        metadata.etag = Some(hex(&etag.finalize()));
         let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         state.sequence += 1;
         let sequence = state.sequence;
@@ -277,7 +286,9 @@ mod tests {
                 .await
                 .unwrap();
             let (found_metadata, value) = collect(&cache, "key").await.unwrap();
-            assert_eq!(found_metadata, metadata);
+            let mut expected = metadata.clone();
+            expected.etag = Some(rbcs_common::digest::digest_hex("MD5", b"hello world").unwrap());
+            assert_eq!(found_metadata, expected);
             assert_eq!(value, b"hello world");
             assert!(collect(&cache, "missing").await.is_none());
             cache.close().await.unwrap();
