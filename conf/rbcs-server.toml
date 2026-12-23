@@ -96,9 +96,10 @@ compression-level = -1
 # client-ca-file = "/etc/rbcs/ca.pem"
 # require-client-certificate = false
 
-# Authentication: "none", "basic", "client-certificate" or
-# "forwarded-client-certificate".
-# [authentication]
+# Authentication mechanisms, tried in the order listed: "basic",
+# "client-certificate" or "forwarded-client-certificate". Leave
+# authentication out to disable authentication and role checks.
+# [[authentication]]
 # type = "basic"
 
 # HTTP basic authentication users; generate hashes with `rbcs password`.
@@ -125,7 +126,7 @@ compression-level = -1
 # group-quota = { calls = 1000, period = "1m" }
 
 # TLS client certificate authentication.
-# [authentication]
+# [[authentication]]
 # type = "client-certificate"
 # [authentication.user-extractor]
 # attribute-name = "CN"
@@ -135,7 +136,7 @@ compression-level = -1
 # pattern = "(.*)"
 
 # Client certificate authentication with a DN forwarded by a trusted proxy.
-# [authentication]
+# [[authentication]]
 # type = "forwarded-client-certificate"
 # header-name = "X-Client-Cert-Subject-DN"
 # [authentication.user-extractor]

@@ -58,7 +58,7 @@ fn base_config(cache: CacheConfig) -> ServerConfig {
         rate_limiter: RateLimiterConfig::default(),
         cache,
         tls: None,
-        authentication: AuthenticationConfig::None,
+        authentication: Vec::new(),
         users: Vec::new(),
         anonymous: None,
         groups: Vec::new(),
@@ -136,7 +136,7 @@ fn group(name: &str, roles: &[rbcs_api::Role], users: &[&str]) -> GroupConfig {
 #[tokio::test]
 async fn basic_authentication_and_roles() {
     let mut config = base_config(memory_cache());
-    config.authentication = AuthenticationConfig::Basic;
+    config.authentication = vec![AuthenticationConfig::Basic];
     config.users = vec![
         user("writer", "writer-password"),
         user("reader", "reader-password"),
@@ -443,6 +443,17 @@ async fn tls_request(
     path: &str,
     body: impl Into<Bytes>,
 ) -> TestResponse {
+    tls_request_with_headers(address, ssl, method, path, body, &[]).await
+}
+
+async fn tls_request_with_headers(
+    address: SocketAddr,
+    ssl: Ssl,
+    method: Method,
+    path: &str,
+    body: impl Into<Bytes>,
+    headers: &[(&str, &str)],
+) -> TestResponse {
     let stream = TcpStream::connect(address).await.expect("connect");
     let mut tls = SslStream::new(ssl, stream).expect("TLS setup");
     Pin::new(&mut tls).connect().await.expect("TLS handshake");
@@ -452,7 +463,7 @@ async fn tls_request(
     tokio::spawn(async move {
         let _ = connection.await;
     });
-    send(&mut sender, method, path, body, &[]).await
+    send(&mut sender, method, path, body, headers).await
 }
 
 /// Sends one bare request over TLS and returns how many response bytes
@@ -461,11 +472,23 @@ async fn tls_exchange(
     address: SocketAddr,
     ssl: Ssl,
 ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
+    tls_send_raw(
+        address,
+        ssl,
+        b"GET /key HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    )
+    .await
+}
+
+async fn tls_send_raw(
+    address: SocketAddr,
+    ssl: Ssl,
+    request: &[u8],
+) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
     let stream = TcpStream::connect(address).await?;
     let mut tls = SslStream::new(ssl, stream)?;
     Pin::new(&mut tls).connect().await?;
-    tls.write_all(b"GET /key HTTP/1.1\r\nHost: localhost\r\n\r\n")
-        .await?;
+    tls.write_all(request).await?;
     let mut response = [0u8; 1];
     Ok(tls.read(&mut response).await?)
 }
@@ -480,16 +503,18 @@ async fn tls_client_certificate_authentication() {
         client_ca_file: Some(certificates.client_ca_file.clone()),
         require_client_certificate: false,
     });
-    config.authentication = AuthenticationConfig::ClientCertificate(ClientCertificateAuthConfig {
-        user_extractor: Some(X500NameExtractorConfig {
-            attribute_name: "CN".to_string(),
-            pattern: "(.*)".to_string(),
-        }),
-        group_extractor: Some(X500NameExtractorConfig {
-            attribute_name: "O".to_string(),
-            pattern: "(.*)".to_string(),
-        }),
-    });
+    config.authentication = vec![AuthenticationConfig::ClientCertificate(
+        ClientCertificateAuthConfig {
+            user_extractor: Some(X500NameExtractorConfig {
+                attribute_name: "CN".to_string(),
+                pattern: "(.*)".to_string(),
+            }),
+            group_extractor: Some(X500NameExtractorConfig {
+                attribute_name: "O".to_string(),
+                pattern: "(.*)".to_string(),
+            }),
+        },
+    )];
     config.anonymous = Some(AnonymousUserConfig::default());
     config.users = vec![UserConfig {
         name: "rbcs-client".to_string(),
@@ -566,6 +591,192 @@ async fn tls_client_certificate_authentication() {
     let _ = std::fs::remove_dir_all(&certificates.directory);
 }
 
+fn client_certificate_mechanism() -> AuthenticationConfig {
+    AuthenticationConfig::ClientCertificate(ClientCertificateAuthConfig {
+        user_extractor: Some(X500NameExtractorConfig {
+            attribute_name: "CN".to_string(),
+            pattern: "(.*)".to_string(),
+        }),
+        group_extractor: None,
+    })
+}
+
+/// A configuration with TLS client certificates and basic authentication:
+/// `rbcs-client` is a reader identified by its certificate, `basic-user` is a
+/// writer identified by its password.
+fn composed_config(
+    certificates: &TestCertificates,
+    authentication: Vec<AuthenticationConfig>,
+) -> ServerConfig {
+    let mut config = base_config(memory_cache());
+    config.tls = Some(TlsConfig {
+        cert_file: certificates.server_cert_file.clone(),
+        key_file: certificates.server_key_file.clone(),
+        client_ca_file: Some(certificates.client_ca_file.clone()),
+        require_client_certificate: false,
+    });
+    config.authentication = authentication;
+    config.users = vec![
+        user("basic-user", "basic-password"),
+        UserConfig {
+            name: "rbcs-client".to_string(),
+            password: None,
+            quota: None,
+        },
+    ];
+    config.groups = vec![
+        group(
+            "writers",
+            &[rbcs_api::Role::Reader, rbcs_api::Role::Writer],
+            &["basic-user"],
+        ),
+        group("readers", &[rbcs_api::Role::Reader], &["rbcs-client"]),
+    ];
+    config
+}
+
+#[tokio::test]
+async fn composed_authentication_tries_mechanisms_in_order() {
+    let certificates = generate_certificates();
+    let authorization = basic("basic-user", "basic-password");
+    let auth_header = [(AUTHORIZATION.as_str(), authorization.as_str())];
+
+    // Client certificate first, basic authentication second.
+    let config = composed_config(
+        &certificates,
+        vec![client_certificate_mechanism(), AuthenticationConfig::Basic],
+    );
+    let server = start(config).await;
+    let address = server.local_addr();
+
+    // Without a client certificate the request falls through to basic auth.
+    let response = tls_request_with_headers(
+        address,
+        client_ssl(&certificates, None),
+        Method::PUT,
+        "/key",
+        Bytes::from_static(b"value"),
+        &auth_header,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::CREATED);
+
+    // With neither credential the request stays anonymous.
+    let response = tls_request(
+        address,
+        client_ssl(&certificates, None),
+        Method::GET,
+        "/key",
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
+
+    // A valid certificate takes precedence over the Authorization header:
+    // the certificate user may only read, while basic auth may write.
+    let response = tls_request_with_headers(
+        address,
+        client_ssl(
+            &certificates,
+            Some((&certificates.client_cert, &certificates.client_key)),
+        ),
+        Method::PUT,
+        "/other",
+        Bytes::from_static(b"value"),
+        &auth_header,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
+
+    // Without the header the certificate authenticates the request.
+    let response = tls_request(
+        address,
+        client_ssl(
+            &certificates,
+            Some((&certificates.client_cert, &certificates.client_key)),
+        ),
+        Method::GET,
+        "/key",
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.body, Bytes::from_static(b"value"));
+
+    // A certificate the server does not trust is still refused, even when
+    // valid basic credentials accompany it.
+    let (cert, key) = untrusted_identity();
+    let request =
+        format!("GET /key HTTP/1.1\r\nHost: localhost\r\nAuthorization: {authorization}\r\n\r\n");
+    let received = tls_send_raw(
+        address,
+        client_ssl(&certificates, Some((&cert, &key))),
+        request.as_bytes(),
+    )
+    .await
+    .unwrap_or(0);
+    assert_eq!(received, 0, "an untrusted certificate was accepted");
+
+    server.shutdown().await.unwrap();
+
+    // Basic authentication first, client certificate second.
+    let config = composed_config(
+        &certificates,
+        vec![AuthenticationConfig::Basic, client_certificate_mechanism()],
+    );
+    let server = start(config).await;
+    let address = server.local_addr();
+
+    // With both credentials present, basic authentication takes precedence.
+    let response = tls_request_with_headers(
+        address,
+        client_ssl(
+            &certificates,
+            Some((&certificates.client_cert, &certificates.client_key)),
+        ),
+        Method::PUT,
+        "/key",
+        Bytes::from_static(b"value"),
+        &auth_header,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::CREATED);
+
+    // Without the header the certificate authenticates the request.
+    let response = tls_request(
+        address,
+        client_ssl(
+            &certificates,
+            Some((&certificates.client_cert, &certificates.client_key)),
+        ),
+        Method::GET,
+        "/key",
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+
+    // Invalid basic credentials are rejected without falling back to the
+    // certificate.
+    let wrong = basic("basic-user", "wrong-password");
+    let response = tls_request_with_headers(
+        address,
+        client_ssl(
+            &certificates,
+            Some((&certificates.client_cert, &certificates.client_key)),
+        ),
+        Method::GET,
+        "/key",
+        Bytes::new(),
+        &[(AUTHORIZATION.as_str(), wrong.as_str())],
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+
+    server.shutdown().await.unwrap();
+    let _ = std::fs::remove_dir_all(&certificates.directory);
+}
+
 #[tokio::test]
 async fn tls_session_resumption_with_client_certificate() {
     let certificates = generate_certificates();
@@ -630,8 +841,8 @@ async fn tls_session_resumption_with_client_certificate() {
 async fn forwarded_client_certificate_authentication() {
     let mut config = base_config(memory_cache());
     config.bind.trusted_proxies = vec!["127.0.0.1/32".parse().unwrap()];
-    config.authentication =
-        AuthenticationConfig::ForwardedClientCertificate(ForwardedClientCertificateAuthConfig {
+    config.authentication = vec![AuthenticationConfig::ForwardedClientCertificate(
+        ForwardedClientCertificateAuthConfig {
             header_name: "X-Client-Cert-Subject-DN".to_string(),
             user_extractor: Some(X500NameExtractorConfig {
                 attribute_name: "CN".to_string(),
@@ -641,7 +852,8 @@ async fn forwarded_client_certificate_authentication() {
                 attribute_name: "O".to_string(),
                 pattern: "(.*)".to_string(),
             }),
-        });
+        },
+    )];
     config.anonymous = Some(AnonymousUserConfig::default());
     config.users = vec![UserConfig {
         name: "alice".to_string(),
@@ -684,15 +896,16 @@ async fn forwarded_client_certificate_authentication() {
     // authentication is refused.
     let mut config = base_config(memory_cache());
     config.bind.trusted_proxies = vec!["10.0.0.0/8".parse().unwrap()];
-    config.authentication =
-        AuthenticationConfig::ForwardedClientCertificate(ForwardedClientCertificateAuthConfig {
+    config.authentication = vec![AuthenticationConfig::ForwardedClientCertificate(
+        ForwardedClientCertificateAuthConfig {
             header_name: "X-Client-Cert-Subject-DN".to_string(),
             user_extractor: Some(X500NameExtractorConfig {
                 attribute_name: "CN".to_string(),
                 pattern: "(.*)".to_string(),
             }),
             group_extractor: None,
-        });
+        },
+    )];
     config.anonymous = Some(AnonymousUserConfig::default());
     let server = start(config).await;
     let response = request(

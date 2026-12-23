@@ -1,12 +1,18 @@
 //! Authentication and role-based authorization.
 //!
-//! Three mechanisms are supported, mirroring the original RBCS:
+//! Several authentication mechanisms can be configured; they are tried in the
+//! order they are listed and the first one whose credentials are present and
+//! valid assigns the user:
 //!
 //! * HTTP basic authentication against salted SHA-256 password hashes
 //! * TLS client certificate authentication, with users and groups extracted
 //!   from the subject's X.500 name by regular expressions
 //! * client certificate authentication based on a subject DN forwarded by a
 //!   trusted reverse proxy
+//!
+//! A mechanism whose credentials are absent is skipped; credentials that are
+//! present but invalid are rejected. When no mechanism finds credentials the
+//! request continues as the anonymous user.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -327,12 +333,12 @@ fn oid_for_attribute(name: &str) -> String {
     .to_string()
 }
 
-/// Authentication mechanism used by the server.
+/// Authentication mechanisms used by the server, in configured order.
 pub struct Authenticator {
-    kind: AuthenticatorKind,
+    methods: Vec<AuthenticatorMethod>,
 }
 
-enum AuthenticatorKind {
+enum AuthenticatorMethod {
     Basic,
     ClientCertificate {
         user_extractor: Option<Extractor>,
@@ -346,54 +352,28 @@ enum AuthenticatorKind {
     },
 }
 
-impl Authenticator {
-    /// Builds the configured authenticator; `None` means authentication is
-    /// disabled.
-    pub fn from_config(config: &ServerConfig) -> Option<Self> {
-        let kind = match &config.authentication {
-            AuthenticationConfig::None => return None,
-            AuthenticationConfig::Basic => AuthenticatorKind::Basic,
-            AuthenticationConfig::ClientCertificate(cert) => AuthenticatorKind::ClientCertificate {
-                user_extractor: cert.user_extractor.as_ref().map(Extractor::from_config),
-                group_extractor: cert.group_extractor.as_ref().map(Extractor::from_config),
-            },
-            AuthenticationConfig::ForwardedClientCertificate(forwarded) => {
-                AuthenticatorKind::ForwardedClientCertificate {
-                    header_name: forwarded.header_name.clone(),
-                    user_extractor: forwarded
-                        .user_extractor
-                        .as_ref()
-                        .map(Extractor::from_config),
-                    group_extractor: forwarded
-                        .group_extractor
-                        .as_ref()
-                        .map(Extractor::from_config),
-                    trusted_proxies: config.bind.trusted_proxies.clone(),
-                }
-            }
-        };
-        Some(Self { kind })
-    }
-
-    /// Authenticates a request, returning the anonymous identity when no
-    /// credentials are presented.
-    pub fn authenticate(
+impl AuthenticatorMethod {
+    /// Authenticates one mechanism. `Ok(None)` means its credentials are
+    /// absent and the next mechanism may be tried; `Err` means credentials
+    /// are present and invalid.
+    fn authenticate(
         &self,
         rbac: &Rbac,
         headers: &HeaderMap,
         connection: &ConnectionInfo,
-    ) -> Result<AuthContext, HttpError> {
-        match &self.kind {
-            AuthenticatorKind::Basic => authenticate_basic(rbac, headers),
-            AuthenticatorKind::ClientCertificate {
+    ) -> Result<Option<AuthContext>, HttpError> {
+        match self {
+            Self::Basic => authenticate_basic(rbac, headers),
+            Self::ClientCertificate {
                 user_extractor,
                 group_extractor,
             } => {
-                let Some(certificates) = &connection.client_cert else {
-                    return Ok(context_for(rbac, Some(rbac.anonymous()), []));
-                };
-                let Some(certificate) = certificates.first() else {
-                    return Ok(context_for(rbac, Some(rbac.anonymous()), []));
+                let Some(certificate) = connection
+                    .client_cert
+                    .as_ref()
+                    .and_then(|certificates| certificates.first())
+                else {
+                    return Ok(None);
                 };
                 let user = user_extractor
                     .as_ref()
@@ -421,14 +401,20 @@ impl Authenticator {
                         })
                     })
                     .transpose()?;
-                Ok(context_for(rbac, user, group))
+                Ok(Some(context_for(rbac, user, group)))
             }
-            AuthenticatorKind::ForwardedClientCertificate {
+            Self::ForwardedClientCertificate {
                 header_name,
                 user_extractor,
                 group_extractor,
                 trusted_proxies,
             } => {
+                let Some(value) = headers
+                    .get(header_name.as_str())
+                    .and_then(|value| value.to_str().ok())
+                else {
+                    return Ok(None);
+                };
                 let peer: IpAddr = connection.peer.ip();
                 if !forwarded_proxy_is_trusted(trusted_proxies, peer) {
                     debug!(
@@ -439,12 +425,6 @@ impl Authenticator {
                         "forwarded client certificate authentication is not allowed from this address",
                     ));
                 }
-                let Some(value) = headers
-                    .get(header_name.as_str())
-                    .and_then(|value| value.to_str().ok())
-                else {
-                    return Ok(context_for(rbac, Some(rbac.anonymous()), []));
-                };
                 let user = user_extractor
                     .as_ref()
                     .and_then(|extractor| extractor.extract_from_dn(value))
@@ -467,24 +447,78 @@ impl Authenticator {
                         })
                     })
                     .transpose()?;
-                Ok(context_for(rbac, user, group))
+                Ok(Some(context_for(rbac, user, group)))
             }
         }
     }
 }
 
-fn authenticate_basic(rbac: &Rbac, headers: &HeaderMap) -> Result<AuthContext, HttpError> {
+impl Authenticator {
+    /// Builds the configured authenticators in order; `None` means
+    /// authentication is disabled.
+    pub fn from_config(config: &ServerConfig) -> Option<Self> {
+        if config.authentication.is_empty() {
+            return None;
+        }
+        let methods = config
+            .authentication
+            .iter()
+            .map(|method| match method {
+                AuthenticationConfig::Basic => AuthenticatorMethod::Basic,
+                AuthenticationConfig::ClientCertificate(cert) => {
+                    AuthenticatorMethod::ClientCertificate {
+                        user_extractor: cert.user_extractor.as_ref().map(Extractor::from_config),
+                        group_extractor: cert.group_extractor.as_ref().map(Extractor::from_config),
+                    }
+                }
+                AuthenticationConfig::ForwardedClientCertificate(forwarded) => {
+                    AuthenticatorMethod::ForwardedClientCertificate {
+                        header_name: forwarded.header_name.clone(),
+                        user_extractor: forwarded
+                            .user_extractor
+                            .as_ref()
+                            .map(Extractor::from_config),
+                        group_extractor: forwarded
+                            .group_extractor
+                            .as_ref()
+                            .map(Extractor::from_config),
+                        trusted_proxies: config.bind.trusted_proxies.clone(),
+                    }
+                }
+            })
+            .collect();
+        Some(Self { methods })
+    }
+
+    /// Authenticates a request, returning the anonymous identity when no
+    /// mechanism finds credentials.
+    pub fn authenticate(
+        &self,
+        rbac: &Rbac,
+        headers: &HeaderMap,
+        connection: &ConnectionInfo,
+    ) -> Result<AuthContext, HttpError> {
+        for method in &self.methods {
+            if let Some(context) = method.authenticate(rbac, headers, connection)? {
+                return Ok(context);
+            }
+        }
+        Ok(context_for(rbac, Some(rbac.anonymous()), []))
+    }
+}
+
+fn authenticate_basic(rbac: &Rbac, headers: &HeaderMap) -> Result<Option<AuthContext>, HttpError> {
     let Some(header) = headers.get(AUTHORIZATION) else {
-        return Ok(context_for(rbac, Some(rbac.anonymous()), []));
+        return Ok(None);
     };
     let Ok(header) = header.to_str() else {
-        return Ok(context_for(rbac, Some(rbac.anonymous()), []));
+        return Ok(None);
     };
     let Some((scheme, payload)) = header.split_once(' ') else {
-        return Ok(context_for(rbac, Some(rbac.anonymous()), []));
+        return Ok(None);
     };
     if !scheme.eq_ignore_ascii_case("basic") {
-        return Ok(context_for(rbac, Some(rbac.anonymous()), []));
+        return Ok(None);
     }
     let credentials = base64::engine::general_purpose::STANDARD
         .decode(payload.trim())
@@ -510,7 +544,7 @@ fn authenticate_basic(rbac: &Rbac, headers: &HeaderMap) -> Result<AuthContext, H
         return Err(HttpError::unauthorized("invalid username or password"));
     };
     match verify_password(&password, hash) {
-        Ok(true) => Ok(context_for(rbac, Some(user_index), [])),
+        Ok(true) => Ok(Some(context_for(rbac, Some(user_index), []))),
         Ok(false) => {
             debug!(user = %username, "authentication failed: wrong password");
             Err(HttpError::unauthorized("invalid username or password"))

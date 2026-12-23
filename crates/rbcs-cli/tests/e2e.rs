@@ -40,7 +40,7 @@ fn server_config(cache: CacheConfig) -> ServerConfig {
         rate_limiter: RateLimiterConfig::default(),
         cache,
         tls: None,
-        authentication: AuthenticationConfig::None,
+        authentication: Vec::new(),
         users: Vec::new(),
         anonymous: None,
         groups: Vec::new(),
@@ -91,7 +91,7 @@ async fn client_put_get_and_health() {
 #[tokio::test]
 async fn client_basic_authentication() {
     let mut config = server_config(memory_cache());
-    config.authentication = AuthenticationConfig::Basic;
+    config.authentication = vec![AuthenticationConfig::Basic];
     config.users = vec![UserConfig {
         name: "bob".to_string(),
         password: Some(hash_password("secret").unwrap()),
@@ -197,13 +197,15 @@ async fn client_tls_with_client_certificate() {
         client_ca_file: Some(path("ca.pem")),
         require_client_certificate: true,
     });
-    config.authentication = AuthenticationConfig::ClientCertificate(ClientCertificateAuthConfig {
-        user_extractor: Some(X500NameExtractorConfig {
-            attribute_name: "CN".to_string(),
-            pattern: "(.*)".to_string(),
-        }),
-        group_extractor: None,
-    });
+    config.authentication = vec![AuthenticationConfig::ClientCertificate(
+        ClientCertificateAuthConfig {
+            user_extractor: Some(X500NameExtractorConfig {
+                attribute_name: "CN".to_string(),
+                pattern: "(.*)".to_string(),
+            }),
+            group_extractor: None,
+        },
+    )];
     config.users = vec![UserConfig {
         name: "rbcs-client".to_string(),
         password: None,
