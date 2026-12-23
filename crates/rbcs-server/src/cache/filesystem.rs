@@ -10,7 +10,8 @@
 //! ```
 //!
 //! Writes are atomic: data is written to a temporary file and renamed into
-//! place. A background task deletes entries older than `max-age`.
+//! place. Reads treat an entry older than `max-age` as missing; a background
+//! task deletes such entries.
 
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
@@ -41,6 +42,7 @@ const GC_MAX_SLEEP: Duration = Duration::from_secs(60);
 
 pub struct FileSystemCache {
     root: PathBuf,
+    max_age: Duration,
     compression: Option<i32>,
     keys: KeyMapper,
     stop: watch::Sender<bool>,
@@ -72,6 +74,7 @@ impl FileSystemCache {
         });
         Ok(Self {
             root,
+            max_age,
             compression: config
                 .enable_compression
                 .then_some(config.compression_level),
@@ -152,11 +155,19 @@ impl CacheBackend for FileSystemCache {
     async fn get(&self, key: &str) -> Result<Option<CachedValue>, CacheError> {
         let encoded = self.encode_key(key);
         let path = self.entry_path(&encoded);
-        let mut file = match fs::File::open(&path).await {
+        let file = match fs::File::open(&path).await {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
+        // An expired entry is a miss; the background task deletes the file.
+        let metadata = file.metadata().await?;
+        if entry_time(&metadata)
+            .is_some_and(|created| is_expired(created, self.max_age, SystemTime::now()))
+        {
+            return Ok(None);
+        }
+        let mut file = file;
         let mut prefix = [0u8; envelope::HEADER_LEN];
         file.read_exact(&mut prefix).await.map_err(|error| {
             CacheError::backend(format!("corrupt cache entry '{}': {error}", path.display()))
@@ -247,10 +258,10 @@ async fn gc_scan(root: &Path, max_age: Duration) -> Option<SystemTime> {
             if entry.file_name().to_string_lossy().starts_with(".tmp-") {
                 continue;
             }
-            let Some(created) = metadata.created().or_else(|_| metadata.modified()).ok() else {
+            let Some(created) = entry_time(&metadata) else {
                 continue;
             };
-            if created + max_age <= now {
+            if is_expired(created, max_age, now) {
                 let _ = fs::remove_file(&path).await;
             } else if oldest.is_none_or(|current| created < current) {
                 oldest = Some(created);
@@ -258,6 +269,17 @@ async fn gc_scan(root: &Path, max_age: Duration) -> Option<SystemTime> {
         }
     }
     oldest
+}
+
+/// Time an entry was written: its creation time, or its modification time
+/// where the file system does not record one.
+fn entry_time(metadata: &std::fs::Metadata) -> Option<SystemTime> {
+    metadata.created().or_else(|_| metadata.modified()).ok()
+}
+
+/// Whether an entry written at `created` has outlived `max_age` at `now`.
+fn is_expired(created: SystemTime, max_age: Duration, now: SystemTime) -> bool {
+    created + max_age <= now
 }
 
 #[cfg(test)]
@@ -349,6 +371,26 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(30)).await;
         let _ = gc_scan(&dir, cfg.max_age).await;
         assert!(cache.get("key").await.unwrap().is_none());
+        cache.close().await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn get_treats_expired_entries_as_missing() {
+        let dir = tempfile_dir();
+        let mut cfg = config(dir.clone(), false);
+        cfg.max_age = Duration::from_millis(1);
+        let cache = FileSystemCache::new(&cfg).unwrap();
+        cache
+            .put("key", CacheValueMetadata::default(), body(b"value"))
+            .await
+            .unwrap();
+        let path = dir.join("a2").join("a2V5");
+        assert!(path.exists());
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(cache.get("key").await.unwrap().is_none());
+        // Removing the file is left to the background task.
+        assert!(path.exists());
         cache.close().await.unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
