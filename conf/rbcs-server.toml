@@ -122,6 +122,7 @@ compression-level = -1
 # name = "writers"
 # roles = ["reader", "writer", "healthcheck"]
 # users = ["build-cache-user"]
+# paths = ["/team-a/"]
 # user-quota = { calls = 50, period = "1s" }
 # group-quota = { calls = 1000, period = "1m" }
 

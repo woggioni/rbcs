@@ -103,6 +103,7 @@ async fn client_basic_authentication() {
             name: "readers".to_string(),
             roles: vec![rbcs_api::Role::Reader],
             users: vec!["anonymous".to_string()],
+            paths: Vec::new(),
             user_quota: None,
             group_quota: None,
         },
@@ -110,6 +111,7 @@ async fn client_basic_authentication() {
             name: "writers".to_string(),
             roles: vec![rbcs_api::Role::Reader, rbcs_api::Role::Writer],
             users: vec!["bob".to_string()],
+            paths: Vec::new(),
             user_quota: None,
             group_quota: None,
         },
@@ -215,6 +217,7 @@ async fn client_tls_with_client_certificate() {
         name: "writers".to_string(),
         roles: vec![rbcs_api::Role::Reader, rbcs_api::Role::Writer],
         users: vec!["rbcs-client".to_string()],
+        paths: Vec::new(),
         user_quota: None,
         group_quota: None,
     }];

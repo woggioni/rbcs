@@ -177,6 +177,22 @@ The `[anonymous]` section enables unauthenticated access; anonymous clients
 can be added to groups like any other user. Omitting `authentication` or
 setting it to an empty list disables authentication and role checks.
 
+Groups can also limit their members to cache keys under specific path
+prefixes with `paths`; every entry must end with `/`:
+
+```toml
+[[groups]]
+name = "team-a"
+roles = ["reader", "writer"]
+users = ["team-a-user"]
+paths = ["/team-a/"]
+```
+
+A user may only access keys starting with one of the paths of their groups
+and receives `403` otherwise. A user with no paths, or with the path `/`,
+may access any key. A `GET /` (or `HEAD /`) with no key is always the health
+check and is exempt from path restrictions; `POST /` is always `405`.
+
 TLS client certificates are authenticated by extracting attributes from the
 subject's X.500 name. Chains are verified by OpenSSL, which accepts any key
 type, curve and signature algorithm its default security level allows: for

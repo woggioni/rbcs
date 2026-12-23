@@ -114,7 +114,9 @@ CI enforces formatting and runs the full test suite; keep clippy warning-free.
 - Requests outside the configured `path` prefix → `400`; unsupported methods
   (anything but `GET`, `HEAD`, `PUT`) → `405` with `Allow: GET, HEAD, PUT`,
   without checking authentication; failed authentication → `401`; missing
-  role → `403`; over quota → `429` with `Retry-After`
+  role or key outside the user's group `paths` → `403` (quota is checked
+  first, so forbidden requests still consume it); over quota → `429` with
+  `Retry-After`
 
 ## Configuration
 

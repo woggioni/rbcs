@@ -124,10 +124,20 @@ fn user(name: &str, password: &str) -> UserConfig {
 }
 
 fn group(name: &str, roles: &[rbcs_api::Role], users: &[&str]) -> GroupConfig {
+    group_with_paths(name, roles, users, &[])
+}
+
+fn group_with_paths(
+    name: &str,
+    roles: &[rbcs_api::Role],
+    users: &[&str],
+    paths: &[&str],
+) -> GroupConfig {
     GroupConfig {
         name: name.to_string(),
         roles: roles.to_vec(),
         users: users.iter().map(|user| user.to_string()).collect(),
+        paths: paths.iter().map(|path| path.to_string()).collect(),
         user_quota: None,
         group_quota: None,
     }
@@ -917,6 +927,267 @@ async fn forwarded_client_certificate_authentication() {
     )
     .await;
     assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn group_paths_restrict_keys() {
+    let mut config = base_config(memory_cache());
+    config.authentication = vec![AuthenticationConfig::Basic];
+    config.users = vec![
+        user("alice", "alice-password"),
+        user("bob", "bob-password"),
+        user("carol", "carol-password"),
+        user("multi", "multi-password"),
+        user("mixed", "mixed-password"),
+        user("probe", "probe-password"),
+    ];
+    config.groups = vec![
+        group_with_paths(
+            "team-a",
+            &[rbcs_api::Role::Reader, rbcs_api::Role::Writer],
+            &["alice", "multi", "mixed"],
+            &["/team-a/"],
+        ),
+        group_with_paths(
+            "team-b",
+            &[rbcs_api::Role::Reader, rbcs_api::Role::Writer],
+            &["multi"],
+            &["/team-b/"],
+        ),
+        group_with_paths(
+            "unrestricted",
+            &[rbcs_api::Role::Reader, rbcs_api::Role::Writer],
+            &["bob", "mixed"],
+            &[],
+        ),
+        group_with_paths(
+            "root",
+            &[rbcs_api::Role::Reader, rbcs_api::Role::Writer],
+            &["carol"],
+            &["/"],
+        ),
+        group_with_paths(
+            "health",
+            &[rbcs_api::Role::Healthcheck],
+            &["probe"],
+            &["/team-a/"],
+        ),
+    ];
+    let server = start(config).await;
+    let address = server.local_addr();
+
+    let alice = basic("alice", "alice-password");
+    let alice_headers = [(AUTHORIZATION.as_str(), alice.as_str())];
+
+    let response = request(
+        address,
+        Method::PUT,
+        "/team-a/key",
+        Bytes::from_static(b"value"),
+        &alice_headers,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::CREATED);
+    let response = request(
+        address,
+        Method::GET,
+        "/team-a/key",
+        Bytes::new(),
+        &alice_headers,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.body, Bytes::from_static(b"value"));
+
+    // Keys outside the group's paths are forbidden.
+    for method in [Method::GET, Method::HEAD, Method::PUT] {
+        let response = request(address, method, "/team-b/key", Bytes::new(), &alice_headers).await;
+        assert_eq!(response.status, StatusCode::FORBIDDEN);
+    }
+    let response = request(
+        address,
+        Method::GET,
+        "/team-ab/key",
+        Bytes::new(),
+        &alice_headers,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
+
+    // Paths are checked after the same normalization used for the key.
+    let response = request(
+        address,
+        Method::GET,
+        "/team-b/../team-a/key",
+        Bytes::new(),
+        &alice_headers,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let response = request(
+        address,
+        Method::GET,
+        "/team-a/../team-b/key",
+        Bytes::new(),
+        &alice_headers,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
+
+    // The base path remains a health check or an empty-key miss, never a
+    // stored value, and POST there is always rejected.
+    let response = request(address, Method::PUT, "/", Bytes::new(), &alice_headers).await;
+    assert_eq!(response.status, StatusCode::NOT_FOUND);
+    let response = request(address, Method::GET, "/", Bytes::new(), &alice_headers).await;
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
+    let response = request(address, Method::POST, "/", Bytes::new(), &[]).await;
+    assert_eq!(response.status, StatusCode::METHOD_NOT_ALLOWED);
+
+    // A user with no paths may access any key.
+    let bob = basic("bob", "bob-password");
+    let bob_headers = [(AUTHORIZATION.as_str(), bob.as_str())];
+    let response = request(
+        address,
+        Method::PUT,
+        "/team-b/key",
+        Bytes::from_static(b"bob value"),
+        &bob_headers,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::CREATED);
+    let response = request(
+        address,
+        Method::GET,
+        "/team-b/key",
+        Bytes::new(),
+        &bob_headers,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+
+    // The root path grants access to every key.
+    let carol = basic("carol", "carol-password");
+    let carol_headers = [(AUTHORIZATION.as_str(), carol.as_str())];
+    let response = request(
+        address,
+        Method::PUT,
+        "/anything/key",
+        Bytes::from_static(b"carol value"),
+        &carol_headers,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::CREATED);
+    let response = request(address, Method::POST, "/", Bytes::new(), &carol_headers).await;
+    assert_eq!(response.status, StatusCode::METHOD_NOT_ALLOWED);
+
+    // The paths of all groups of a user are combined.
+    let multi = basic("multi", "multi-password");
+    let multi_headers = [(AUTHORIZATION.as_str(), multi.as_str())];
+    let response = request(
+        address,
+        Method::GET,
+        "/team-a/key",
+        Bytes::new(),
+        &multi_headers,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let response = request(
+        address,
+        Method::PUT,
+        "/team-b/multi-key",
+        Bytes::from_static(b"multi value"),
+        &multi_headers,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::CREATED);
+
+    // A group without paths does not lift another group's restriction.
+    let mixed = basic("mixed", "mixed-password");
+    let mixed_headers = [(AUTHORIZATION.as_str(), mixed.as_str())];
+    let response = request(
+        address,
+        Method::GET,
+        "/team-a/key",
+        Bytes::new(),
+        &mixed_headers,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let response = request(
+        address,
+        Method::GET,
+        "/team-b/key",
+        Bytes::new(),
+        &mixed_headers,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
+
+    // The health check is exempt from path restrictions.
+    let probe = basic("probe", "probe-password");
+    let response = request(
+        address,
+        Method::GET,
+        "/",
+        Bytes::new(),
+        &[(AUTHORIZATION.as_str(), probe.as_str())],
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert!(response.body.is_empty());
+
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn forbidden_path_still_consumes_quota() {
+    let mut config = base_config(memory_cache());
+    config.authentication = vec![AuthenticationConfig::Basic];
+    config.users = vec![UserConfig {
+        name: "limited".to_string(),
+        password: Some(hash_password("limited-password").unwrap()),
+        quota: Some(QuotaConfig {
+            calls: 1,
+            period: Duration::from_secs(3600),
+            max_available_calls: Some(1),
+            initial_available_calls: Some(1),
+        }),
+    }];
+    config.groups = vec![group_with_paths(
+        "team-a",
+        &[rbcs_api::Role::Reader, rbcs_api::Role::Writer],
+        &["limited"],
+        &["/team-a/"],
+    )];
+    let server = start(config).await;
+    let address = server.local_addr();
+    let authorization = basic("limited", "limited-password");
+    let headers = [(AUTHORIZATION.as_str(), authorization.as_str())];
+
+    // The forbidden request consumes the only token before being rejected.
+    let response = request(
+        address,
+        Method::PUT,
+        "/team-b/key",
+        Bytes::from_static(b"value"),
+        &headers,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
+
+    let response = request(
+        address,
+        Method::PUT,
+        "/team-a/key",
+        Bytes::from_static(b"value"),
+        &headers,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(response.headers.contains_key("retry-after"));
+
     server.shutdown().await.unwrap();
 }
 

@@ -342,8 +342,10 @@ pattern = "(.*)"
 ## Authorization: `[[users]]`, `[anonymous]` and `[[groups]]`
 
 Role-based access control applies whenever `authentication` lists at least one
-mechanism. Requests whose resolved roles do not permit the HTTP method receive
-`403 Forbidden`.
+mechanism. Requests whose resolved roles do not permit the HTTP method, or
+whose cache key is outside the path prefixes granted by the user's groups,
+receive `403 Forbidden`. The rate limiter runs before authorization, so a
+request for a forbidden path still consumes quota.
 
 ### `[[users]]`
 
@@ -369,6 +371,7 @@ present if any group lists `"anonymous"` in `users`.
 | `name` | string | *(required)* | Unique, non-empty group name. |
 | `roles` | list of strings | `[]` | Roles granted to members of this group (see [Roles](#roles)). |
 | `users` | list of strings | `[]` | Member usernames. Every name must match a `[[users]]` entry, or `"anonymous"` when `[anonymous]` is defined. |
+| `paths` | list of strings | `[]` | Cache key path prefixes accessible to members of the group. Every entry must end with `/`; otherwise configuration fails. Paths are matched after the server `path` prefix has been removed, with an optional leading `/` accepted (`/team-a/` and `team-a/` are equivalent). The paths of all groups a user belongs to are combined: if none are configured, or any is `/`, every key is allowed; otherwise the key must start with one of them, or the request receives `403`. |
 | `user-quota` | [quota](#quotas) | none | Per-user quota applied to each member that does not have its own `users[].quota`. |
 | `group-quota` | [quota](#quotas) | none | Cumulative quota shared by all members of the group. |
 
