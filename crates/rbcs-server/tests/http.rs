@@ -233,6 +233,16 @@ async fn health_check_is_a_get_without_a_key() {
     // A GET on a key is still a cache lookup.
     let response = request(address, Method::GET, "/key", Bytes::new(), &[]).await;
     assert_eq!(response.status, StatusCode::NOT_FOUND);
+    // The root path never stores a value and is not a supported write target;
+    // POST is always rejected.
+    let response = request(address, Method::PUT, "/", Bytes::from_static(b"value"), &[]).await;
+    assert_eq!(response.status, StatusCode::NOT_FOUND);
+    let response = request(address, Method::GET, "/", Bytes::new(), &[]).await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert!(response.body.is_empty());
+    let response = request(address, Method::POST, "/", Bytes::new(), &[]).await;
+    assert_eq!(response.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(response.header("allow"), Some("GET, HEAD, PUT"));
     server.shutdown().await.unwrap();
 }
 

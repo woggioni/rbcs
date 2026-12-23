@@ -56,6 +56,8 @@ pub(crate) struct UserEntry {
 #[derive(Debug)]
 pub(crate) struct GroupEntry {
     pub roles: Vec<Role>,
+    /// Cache key path prefixes granted to the group.
+    pub paths: Vec<String>,
 }
 
 /// Users, groups and their membership, resolved from the configuration.
@@ -92,6 +94,7 @@ impl Rbac {
             group_by_name.insert(group.name.clone(), groups.len());
             groups.push(GroupEntry {
                 roles: group.roles.clone(),
+                paths: group.paths.clone(),
             });
         }
         for (index, group) in config.groups.iter().enumerate() {
@@ -191,6 +194,28 @@ pub fn authorize(roles: &[Role], method: &Method) -> bool {
 /// without a key: it needs `Healthcheck`.
 pub fn authorize_health_check(roles: &[Role]) -> bool {
     roles.contains(&Role::Healthcheck)
+}
+
+/// Returns `true` when the groups of `context` allow accessing `key`, a
+/// normalized cache key. The `paths` of all its groups are combined: no path
+/// at all, or the root path `/`, allows any key; otherwise `key` must start
+/// with one of the configured prefixes.
+pub fn authorize_path(rbac: &Rbac, context: &AuthContext, key: &str) -> bool {
+    let mut restricted = false;
+    for group in &context.groups {
+        for path in &rbac.groups[*group].paths {
+            // Paths are matched against the cache key, which has no leading `/`.
+            let prefix = path.strip_prefix('/').unwrap_or(path);
+            if prefix.is_empty() {
+                return true;
+            }
+            restricted = true;
+            if key.starts_with(prefix) {
+                return true;
+            }
+        }
+    }
+    !restricted
 }
 
 /// Extracts usernames or groups from X.500 names.

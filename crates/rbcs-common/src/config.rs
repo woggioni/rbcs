@@ -167,6 +167,14 @@ impl ServerConfig {
                     )));
                 }
             }
+            for path in &group.paths {
+                if !path.ends_with('/') {
+                    return Err(ConfigError::Validation(format!(
+                        "path '{path}' of group '{}' must end with '/'",
+                        group.name
+                    )));
+                }
+            }
             if let Some(quota) = &group.user_quota {
                 quota.validate(&format!("per-user quota of group '{}'", group.name))?;
             }
@@ -717,6 +725,11 @@ pub struct GroupConfig {
     /// Names of the member users; `anonymous` refers to the anonymous user.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub users: Vec<String>,
+    /// Cache key path prefixes members of the group may access. Each must end
+    /// with `/`; an empty list does not restrict members, and `/` allows any
+    /// path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
     /// Per-user quota applied to every member of the group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_quota: Option<QuotaConfig>,
@@ -1191,6 +1204,7 @@ users = ["anonymous"]
 name = "writers"
 roles = ["reader", "writer", "healthcheck"]
 users = ["user1", "user2"]
+paths = ["/shared/", "/"]
 user-quota = { calls = 50, period = "1s" }
 group-quota = { calls = 1000, period = "1m" }
 "#;
@@ -1221,6 +1235,28 @@ group-quota = { calls = 1000, period = "1m" }
         assert_eq!(
             writers.roles,
             vec![Role::Reader, Role::Writer, Role::Healthcheck]
+        );
+        assert_eq!(writers.paths, vec!["/shared/", "/"]);
+    }
+
+    #[test]
+    fn rejects_group_path_without_trailing_slash() {
+        let error = ServerConfig::from_toml_str(
+            r#"
+[cache]
+type = "in-memory"
+
+[[groups]]
+name = "team"
+paths = ["/team"]
+"#,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("path '/team' of group 'team' must end with '/'"),
+            "{error}"
         );
     }
 

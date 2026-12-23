@@ -80,10 +80,9 @@ fn is_supported_method(method: &Method) -> bool {
     matches!(method, &Method::GET | &Method::HEAD | &Method::PUT)
 }
 
-/// A `GET` or `HEAD` on the base path, with no key, is the health check.
-fn is_health_check(state: &ServerState, request: &Request<Incoming>) -> bool {
-    matches!(request.method(), &Method::GET | &Method::HEAD)
-        && extract_key(state, request.uri()).is_ok_and(|key| key.is_empty())
+/// A `GET` or `HEAD` with an empty key is the health check.
+fn is_health_check(method: &Method, key: &Result<String, HttpError>) -> bool {
+    matches!(method, &Method::GET | &Method::HEAD) && matches!(key, Ok(key) if key.is_empty())
 }
 
 async fn route(
@@ -95,7 +94,8 @@ async fn route(
         warn!(method = %request.method(), "request with unsupported method");
         return Err(HttpError::method_not_allowed());
     }
-    let health_check = is_health_check(state, &request);
+    let key = extract_key(state, request.uri());
+    let health_check = is_health_check(request.method(), &key);
     let auth_context = match &state.authenticator {
         Some(authenticator) => Some(
             authenticator
@@ -106,11 +106,36 @@ async fn route(
         ),
         None => None,
     };
+    // Throttling runs before authorization so requests for forbidden
+    // locations still consume quota.
+    match state
+        .throttling
+        .check(auth_context.as_ref(), connection.peer.ip())
+    {
+        crate::throttling::ThrottleDecision::Allow => {}
+        crate::throttling::ThrottleDecision::Delay(wait) => {
+            debug!(
+                "delaying request for {} ms to respect quota",
+                wait.as_millis()
+            );
+            tokio::time::sleep(wait).await;
+        }
+        crate::throttling::ThrottleDecision::Reject(wait) => {
+            debug!("rejecting request: quota exceeded");
+            return Err(HttpError::too_many_requests(wait));
+        }
+    }
     if let Some(context) = &auth_context {
         let allowed = if health_check {
             crate::auth::authorize_health_check(&context.roles)
         } else {
-            crate::auth::authorize(&context.roles, request.method())
+            let path_allowed = match &key {
+                Ok(key) if !key.is_empty() => {
+                    crate::auth::authorize_path(&state.rbac, context, key)
+                }
+                _ => true,
+            };
+            crate::auth::authorize(&context.roles, request.method()) && path_allowed
         };
         if allowed {
             debug!(
@@ -131,23 +156,6 @@ async fn route(
                 context.label,
                 request.method()
             )));
-        }
-    }
-    match state
-        .throttling
-        .check(auth_context.as_ref(), connection.peer.ip())
-    {
-        crate::throttling::ThrottleDecision::Allow => {}
-        crate::throttling::ThrottleDecision::Delay(wait) => {
-            debug!(
-                "delaying request for {} ms to respect quota",
-                wait.as_millis()
-            );
-            tokio::time::sleep(wait).await;
-        }
-        crate::throttling::ThrottleDecision::Reject(wait) => {
-            debug!("rejecting request: quota exceeded");
-            return Err(HttpError::too_many_requests(wait));
         }
     }
     if health_check {
