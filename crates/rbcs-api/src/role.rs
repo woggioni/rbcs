@@ -1,10 +1,11 @@
 /// Roles that can be granted to users or groups.
 ///
-/// The role determines which HTTP methods a client is allowed to perform:
+/// The role determines which requests a client is allowed to perform:
 ///
-/// * [`Role::Reader`] grants `GET` and `HEAD`
+/// * [`Role::Reader`] grants `GET` and `HEAD` on cache keys
 /// * [`Role::Writer`] grants `PUT` and `POST`
-/// * [`Role::Healthcheck`] grants `TRACE`
+/// * [`Role::Healthcheck`] grants the health check, a `GET` or `HEAD` without
+///   a key
 #[derive(
     Clone,
     Copy,

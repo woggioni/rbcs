@@ -354,13 +354,18 @@ present if any group lists `"anonymous"` in `users`.
 
 ### Roles
 
-| Role | Permitted HTTP methods |
+| Role | Permitted requests |
 |---|---|
-| `"reader"` | `GET` (and `HEAD`) |
+| `"reader"` | `GET` and `HEAD` on a cache key |
 | `"writer"` | `PUT` (and `POST`) |
-| `"healthcheck"` | `TRACE` |
+| `"healthcheck"` | `GET` and `HEAD` with no key: the health check |
 
-The server handles `GET`, `HEAD`, `PUT` and `TRACE`; other HTTP methods return `405`.
+The server handles `GET`, `HEAD` and `PUT`; other HTTP methods return `405`
+with an `Allow: GET, HEAD, PUT` header, without checking authentication. A
+`GET` (or `HEAD`) on the base path, with no key, is the health check: it
+answers `200` with an empty body and needs the `healthcheck` role when
+authentication is enabled. Under a configured `path` prefix, the health check
+lives at the base path itself.
 
 ### Quotas
 

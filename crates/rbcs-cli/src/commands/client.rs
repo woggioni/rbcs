@@ -172,16 +172,7 @@ async fn put(client: &Client, args: PutArgs) -> anyhow::Result<()> {
 }
 
 async fn health(client: &Client) -> anyhow::Result<()> {
-    let mut nonce = vec![0u8; 0xa0];
-    rand::rng().fill(&mut nonce[..]);
-    let response = client.health_check(&nonce).await?;
-    if response.len() < nonce.len() {
-        bail!("empty or truncated response from the server");
-    }
-    let tail = &response[response.len() - nonce.len()..];
-    if tail != nonce.as_slice() {
-        bail!("server nonce does not match");
-    }
+    client.health_check().await?;
     println!("OK");
     Ok(())
 }

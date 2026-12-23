@@ -8,13 +8,13 @@ use std::task::{Context, Poll};
 use async_compression::tokio::bufread::{GzipEncoder, ZlibEncoder};
 use bytes::Bytes;
 use futures_core::Stream;
-use futures_util::{StreamExt, TryStreamExt};
+use futures_util::TryStreamExt;
 use hyper::body::Incoming;
 use hyper::header::{
     ACCEPT_ENCODING, CONNECTION, CONTENT_DISPOSITION, CONTENT_TYPE, ETAG, IF_NONE_MATCH, VARY,
 };
 use hyper::http::Uri;
-use hyper::{Method, Request, Response, StatusCode, Version};
+use hyper::{Method, Request, Response, StatusCode};
 use tokio::io::BufReader;
 use tokio_util::io::{ReaderStream, StreamReader};
 use tracing::{Instrument as _, debug, warn};
@@ -66,9 +66,24 @@ fn error_response(error: &HttpError) -> Response<ResponseBody> {
             builder = builder.header(hyper::header::RETRY_AFTER, seconds.to_string());
         }
     }
+    if error.status == StatusCode::METHOD_NOT_ALLOWED {
+        builder = builder.header(hyper::header::ALLOW, "GET, HEAD, PUT");
+    }
     builder
         .body(full_body(Bytes::new()))
         .expect("static response is valid")
+}
+
+/// The methods the server handles; any other is answered with `405` before
+/// authentication is considered.
+fn is_supported_method(method: &Method) -> bool {
+    matches!(method, &Method::GET | &Method::HEAD | &Method::PUT)
+}
+
+/// A `GET` or `HEAD` on the base path, with no key, is the health check.
+fn is_health_check(state: &ServerState, request: &Request<Incoming>) -> bool {
+    matches!(request.method(), &Method::GET | &Method::HEAD)
+        && extract_key(state, request.uri()).is_ok_and(|key| key.is_empty())
 }
 
 async fn route(
@@ -76,6 +91,11 @@ async fn route(
     request: Request<Incoming>,
     connection: &ConnectionInfo,
 ) -> Result<Response<ResponseBody>, HttpError> {
+    if !is_supported_method(request.method()) {
+        warn!(method = %request.method(), "request with unsupported method");
+        return Err(HttpError::method_not_allowed());
+    }
+    let health_check = is_health_check(state, &request);
     let auth_context = match &state.authenticator {
         Some(authenticator) => Some(
             authenticator
@@ -87,16 +107,23 @@ async fn route(
         None => None,
     };
     if let Some(context) = &auth_context {
-        if crate::auth::authorize(&context.roles, request.method()) {
+        let allowed = if health_check {
+            crate::auth::authorize_health_check(&context.roles)
+        } else {
+            crate::auth::authorize(&context.roles, request.method())
+        };
+        if allowed {
             debug!(
                 user = %context.label,
                 method = %request.method(),
+                health_check,
                 "authorized request"
             );
         } else {
             debug!(
                 user = %context.label,
                 method = %request.method(),
+                health_check,
                 "forbidden request"
             );
             return Err(HttpError::forbidden(format!(
@@ -123,6 +150,12 @@ async fn route(
             return Err(HttpError::too_many_requests(wait));
         }
     }
+    if health_check {
+        return Ok(Response::builder()
+            .status(StatusCode::OK)
+            .body(full_body(Bytes::new()))
+            .expect("static response is valid"));
+    }
     match request.method() {
         &Method::GET => get(state, request).await,
         // HEAD answers with the headers a GET would send; dropping the stream
@@ -131,7 +164,6 @@ async fn route(
             .await
             .map(|response| response.map(|_| full_body(Bytes::new()))),
         &Method::PUT => put(state, request).await,
-        &Method::TRACE => trace(request),
         other => {
             warn!(method = %other, "request with unsupported method");
             Err(HttpError::method_not_allowed())
@@ -259,37 +291,6 @@ async fn put(
             Err(HttpError::unavailable("cache backend failure"))
         }
     }
-}
-
-fn trace(request: Request<Incoming>) -> Result<Response<ResponseBody>, HttpError> {
-    let mut head = Vec::new();
-    let version = match request.version() {
-        Version::HTTP_10 => "HTTP/1.0",
-        Version::HTTP_11 => "HTTP/1.1",
-        other => {
-            return Err(HttpError::with_message(
-                StatusCode::HTTP_VERSION_NOT_SUPPORTED,
-                format!("unsupported HTTP version {other:?}"),
-            ));
-        }
-    };
-    head.extend_from_slice(format!("TRACE {} {version}\r\n", request.uri()).as_bytes());
-    for (name, value) in request.headers() {
-        head.extend_from_slice(name.as_str().as_bytes());
-        head.extend_from_slice(b": ");
-        head.extend_from_slice(value.as_bytes());
-        head.extend_from_slice(b"\r\n");
-    }
-    head.extend_from_slice(b"\r\n");
-    let prefix = Bytes::from(head);
-    let body = incoming_body(request.into_body());
-    let stream: ByteStream =
-        Box::pin(futures_util::stream::once(async move { Ok(prefix) }).chain(body));
-    Ok(Response::builder()
-        .status(StatusCode::OK)
-        .header(CONTENT_TYPE, "message/http")
-        .body(stream_body(stream))
-        .expect("response headers are valid"))
 }
 
 fn header_string(headers: &hyper::HeaderMap, name: hyper::header::HeaderName) -> Option<String> {

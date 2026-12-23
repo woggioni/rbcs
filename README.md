@@ -164,8 +164,9 @@ roles = ["reader", "writer", "healthcheck"]
 users = ["build-cache-user"]
 ```
 
-Generate a password hash with `rbcs password`. Roles map to HTTP methods:
-`reader` grants `GET` and `HEAD`, `writer` grants `PUT`, `healthcheck` grants `TRACE`.
+Generate a password hash with `rbcs password`. Roles map to HTTP requests:
+`reader` grants `GET` and `HEAD` on cache keys, `writer` grants `PUT`, and
+`healthcheck` grants the health check, a `GET` or `HEAD` without a key.
 The `[anonymous]` section enables unauthenticated access; anonymous clients
 can be added to groups like any other user.
 

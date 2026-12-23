@@ -151,17 +151,16 @@ impl Client {
         }
     }
 
-    /// Performs a `TRACE` health check and returns the echoed payload.
-    pub async fn health_check(&self, nonce: &[u8]) -> Result<Bytes, ClientError> {
+    /// Performs the health check, a `GET` on the base URL without a key.
+    pub async fn health_check(&self) -> Result<(), ClientError> {
         let url = self.base_url.clone();
         let response = self
             .execute_with_retry(|| {
-                self.apply_authentication(self.http.request(reqwest::Method::TRACE, url.clone()))
-                    .body(nonce.to_vec())
+                self.apply_authentication(self.http.request(reqwest::Method::GET, url.clone()))
             })
             .await?;
         match response.status() {
-            StatusCode::OK => Ok(response.bytes().await?),
+            StatusCode::OK => Ok(()),
             status => Err(ClientError::Status(
                 status.as_u16(),
                 status.canonical_reason().unwrap_or("").to_string(),
