@@ -83,12 +83,7 @@ async fn client_put_get_and_health() {
     assert_eq!(fetched.as_ref(), payload.as_slice());
     assert!(client.get("missing").await.unwrap().is_none());
 
-    let nonce = b"health-nonce".to_vec();
-    let response = client.health_check(&nonce).await.unwrap();
-    assert!(
-        response.ends_with(&nonce),
-        "trace response must echo the body"
-    );
+    client.health_check().await.unwrap();
 
     server.shutdown().await.unwrap();
 }

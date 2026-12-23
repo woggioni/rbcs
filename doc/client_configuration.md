@@ -160,8 +160,8 @@ rbcs client -p local put [-k <KEY>] [-i] [-t <MIME_TYPE>] [-v <VALUE_FILE>]
 
 ### `health`
 
-Sends a `TRACE` request with a 160-byte random nonce and verifies that the
-server echoes it back, printing `OK` on success.
+Sends a `GET` without a key and checks that the server answers `200`,
+printing `OK` on success.
 
 ```bash
 rbcs client -p local health

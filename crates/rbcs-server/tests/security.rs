@@ -206,19 +206,61 @@ async fn basic_authentication_and_roles() {
     assert_eq!(response.status, StatusCode::OK);
     assert_eq!(response.body, Bytes::from_static(b"value"));
 
-    // Healthcheck user can TRACE.
+    // The healthcheck user runs the health check, a GET without a key.
+    let authorization = basic("health", "health-password");
+    for method in [Method::GET, Method::HEAD] {
+        let response = request(
+            address,
+            method,
+            "/",
+            Bytes::new(),
+            &[(AUTHORIZATION.as_str(), authorization.as_str())],
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::OK);
+        assert!(response.body.is_empty());
+    }
+
+    // Neither readers nor anonymous users may run the health check.
+    let authorization = basic("reader", "reader-password");
+    let response = request(
+        address,
+        Method::GET,
+        "/",
+        Bytes::new(),
+        &[(AUTHORIZATION.as_str(), authorization.as_str())],
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
+    let response = request(address, Method::GET, "/", Bytes::new(), &[]).await;
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
+
+    // Unsupported methods are rejected before credentials are checked.
     let authorization = basic("health", "health-password");
     let response = request(
         address,
         Method::TRACE,
-        "/key",
-        Bytes::from_static(b"nonce"),
+        "/",
+        Bytes::new(),
         &[(AUTHORIZATION.as_str(), authorization.as_str())],
     )
     .await;
-    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.status, StatusCode::METHOD_NOT_ALLOWED);
+    let response = request(address, Method::TRACE, "/", Bytes::new(), &[]).await;
+    assert_eq!(response.status, StatusCode::METHOD_NOT_ALLOWED);
 
-    // ... but not write or read.
+    // ... but the healthcheck user cannot write or read cache keys.
+    let authorization = basic("health", "health-password");
+    let response = request(
+        address,
+        Method::GET,
+        "/key",
+        Bytes::new(),
+        &[(AUTHORIZATION.as_str(), authorization.as_str())],
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
+
     let authorization = basic("health", "health-password");
     let response = request(
         address,

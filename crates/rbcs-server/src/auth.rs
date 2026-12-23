@@ -170,16 +170,21 @@ fn context_for(
     }
 }
 
-/// Returns `true` when `roles` allow `method`, mirroring the original role
-/// mapping: `GET`/`HEAD` need `Reader`, `PUT`/`POST` need `Writer` and
-/// `TRACE` needs `Healthcheck`.
+/// Returns `true` when `roles` allow `method` on a cache entry, mirroring the
+/// original role mapping: `GET`/`HEAD` need `Reader` and `PUT`/`POST` need
+/// `Writer`.
 pub fn authorize(roles: &[Role], method: &Method) -> bool {
     match *method {
         Method::GET | Method::HEAD => roles.contains(&Role::Reader),
         Method::PUT | Method::POST => roles.contains(&Role::Writer),
-        Method::TRACE => roles.contains(&Role::Healthcheck),
         _ => false,
     }
+}
+
+/// Returns `true` when `roles` allow the health check, a `GET` or `HEAD`
+/// without a key: it needs `Healthcheck`.
+pub fn authorize_health_check(roles: &[Role]) -> bool {
+    roles.contains(&Role::Healthcheck)
 }
 
 /// Extracts usernames or groups from X.500 names.
@@ -563,10 +568,16 @@ users = ["anonymous"]
         assert!(authorize(&[Role::Reader], &Method::GET));
         assert!(authorize(&[Role::Reader], &Method::HEAD));
         assert!(authorize(&[Role::Writer], &Method::PUT));
-        assert!(authorize(&[Role::Healthcheck], &Method::TRACE));
+        assert!(!authorize(&[Role::Healthcheck], &Method::GET));
+        assert!(!authorize(&[Role::Healthcheck], &Method::HEAD));
         assert!(!authorize(&[Role::Reader], &Method::PUT));
         assert!(!authorize(&[Role::Reader], &Method::POST));
+        assert!(!authorize(&[Role::Healthcheck], &Method::TRACE));
         assert!(!authorize(&[Role::Writer], &Method::TRACE));
+        assert!(authorize_health_check(&[Role::Healthcheck]));
+        assert!(!authorize_health_check(&[Role::Reader]));
+        assert!(!authorize_health_check(&[Role::Writer]));
+        assert!(!authorize_health_check(&[]));
     }
 
     #[test]

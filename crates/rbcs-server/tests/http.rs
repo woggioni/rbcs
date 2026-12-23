@@ -213,28 +213,39 @@ async fn head_matches_get_headers_without_body() {
 #[tokio::test]
 async fn unsupported_method_returns_405() {
     let server = start_server(None, memory_cache()).await;
-    let response = request(server.local_addr(), Method::POST, "/key", Bytes::new(), &[]).await;
-    assert_eq!(response.status, StatusCode::METHOD_NOT_ALLOWED);
+    for method in [Method::POST, Method::TRACE, Method::DELETE] {
+        let response = request(server.local_addr(), method, "/key", Bytes::new(), &[]).await;
+        assert_eq!(response.status, StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(response.header("allow"), Some("GET, HEAD, PUT"));
+    }
     server.shutdown().await.unwrap();
 }
 
 #[tokio::test]
-async fn trace_echoes_the_request() {
+async fn health_check_is_a_get_without_a_key() {
     let server = start_server(None, memory_cache()).await;
-    let response = request(
-        server.local_addr(),
-        Method::TRACE,
-        "/some/key",
-        Bytes::from_static(b"nonce-bytes"),
-        &[("x-custom", "value")],
-    )
-    .await;
+    let address = server.local_addr();
+    for method in [Method::GET, Method::HEAD] {
+        let response = request(address, method, "/", Bytes::new(), &[]).await;
+        assert_eq!(response.status, StatusCode::OK);
+        assert!(response.body.is_empty());
+    }
+    // A GET on a key is still a cache lookup.
+    let response = request(address, Method::GET, "/key", Bytes::new(), &[]).await;
+    assert_eq!(response.status, StatusCode::NOT_FOUND);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn health_check_lives_at_the_base_path() {
+    let server = start_server(Some("/some/nested/path"), memory_cache()).await;
+    let address = server.local_addr();
+    let response = request(address, Method::GET, "/some/nested/path", Bytes::new(), &[]).await;
     assert_eq!(response.status, StatusCode::OK);
-    assert_eq!(response.header("content-type"), Some("message/http"));
-    let text = String::from_utf8_lossy(&response.body);
-    assert!(text.starts_with("TRACE /some/key HTTP/1.1\r\n"), "{text}");
-    assert!(text.contains("x-custom: value\r\n"), "{text}");
-    assert!(text.ends_with("nonce-bytes"), "{text}");
+    assert!(response.body.is_empty());
+    // The bare root is outside the configured prefix.
+    let response = request(address, Method::GET, "/", Bytes::new(), &[]).await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
     server.shutdown().await.unwrap();
 }
 

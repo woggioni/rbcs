@@ -108,11 +108,13 @@ CI enforces formatting and runs the full test suite; keep clippy warning-free.
 - `PUT /<key>` → `201` with the key as body; `Content-Type` and
   `Content-Disposition` are stored as metadata; `413` when the body exceeds
   `connection.max-request-size`
-- `TRACE /<key>` → `200` echoing the request line, headers and body (health
-  check)
+- `GET /` (or `HEAD /`), with no key, → `200` with an empty body (health
+  check); under a configured `path` prefix the base path is the health
+  check. It needs the `healthcheck` role when authentication is enabled.
 - Requests outside the configured `path` prefix → `400`; unsupported methods
-  → `405`; failed authentication → `401`; missing role → `403`; over quota →
-  `429` with `Retry-After`
+  (anything but `GET`, `HEAD`, `PUT`) → `405` with `Allow: GET, HEAD, PUT`,
+  without checking authentication; failed authentication → `401`; missing
+  role → `403`; over quota → `429` with `Retry-After`
 
 ## Configuration
 
