@@ -143,9 +143,12 @@ reference is in [doc/server_configuration.md](doc/server_configuration.md).
 
 ### Authentication
 
+Authentication mechanisms are listed in order and tried in turn; multiple
+entries may be combined:
+
 ```toml
-[authentication]
-type = "basic"   # "none" | "basic" | "client-certificate" | "forwarded-client-certificate"
+[[authentication]]
+type = "basic"   # one of "basic", "client-certificate", "forwarded-client-certificate"
 
 [[users]]
 name = "build-cache-user"
@@ -164,11 +167,15 @@ roles = ["reader", "writer", "healthcheck"]
 users = ["build-cache-user"]
 ```
 
-Generate a password hash with `rbcs password`. Roles map to HTTP requests:
+Generate a password hash with `rbcs password`. The first mechanism whose
+credentials are present assigns the user; when none has credentials the request
+continues as `anonymous`. Invalid credentials are rejected with `401` without
+trying later mechanisms. Roles map to HTTP requests:
 `reader` grants `GET` and `HEAD` on cache keys, `writer` grants `PUT`, and
 `healthcheck` grants the health check, a `GET` or `HEAD` without a key.
 The `[anonymous]` section enables unauthenticated access; anonymous clients
-can be added to groups like any other user.
+can be added to groups like any other user. Omitting `authentication` or
+setting it to an empty list disables authentication and role checks.
 
 TLS client certificates are authenticated by extracting attributes from the
 subject's X.500 name. Chains are verified by OpenSSL, which accepts any key
@@ -183,7 +190,7 @@ key-file = "/etc/rbcs/server.key"
 client-ca-file = "/etc/rbcs/ca.pem"
 require-client-certificate = false
 
-[authentication]
+[[authentication]]
 type = "client-certificate"
 
 [authentication.user-extractor]
@@ -204,7 +211,7 @@ host = "0.0.0.0"
 port = 8080
 trusted-proxies = ["10.0.0.0/8"]
 
-[authentication]
+[[authentication]]
 type = "forwarded-client-certificate"
 header-name = "X-Client-Cert-Subject-DN"
 ```

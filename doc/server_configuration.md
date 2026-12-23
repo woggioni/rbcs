@@ -63,7 +63,7 @@ Server socket settings.
 | `port` | integer | `8080` | TCP port. |
 | `backlog` | integer | `1024` | Listen queue length for incoming connections. |
 | `proxy-protocol` | boolean | `false` | Expect a HAProxy proxy-protocol (v1 or v2) header on every connection to recover the real client IP. Connections without a valid header are closed. |
-| `trusted-proxies` | list of CIDR | `[]` | IPv4/IPv6 CIDR ranges (e.g. `["192.168.0.0/24", "::1/128"]`) identifying trusted proxies. For `proxy-protocol`, an empty list trusts every proxy; for `forwarded-client-certificate` authentication, a non-empty list is required and untrusted peers are rejected with `401`. |
+| `trusted-proxies` | list of CIDR | `[]` | IPv4/IPv6 CIDR ranges (e.g. `["192.168.0.0/24", "::1/128"]`) identifying trusted proxies. For `proxy-protocol`, an empty list trusts every proxy; for `forwarded-client-certificate` authentication, a non-empty list is required and untrusted peers presenting a forwarded certificate are rejected with `401`. |
 
 ## `[connection]`
 
@@ -266,25 +266,36 @@ client-ca-file = "/etc/rbcs/ca.pem"
 require-client-certificate = false
 ```
 
-## `[authentication]`
+## `[[authentication]]`
 
-Selects how incoming requests are authenticated via `type`.
+A list of authentication mechanisms, tried in the order they are listed. An
+absent or empty list (`authentication = []`) disables authentication and role
+checks; all requests are allowed.
 
 | `type` | Description | Requirements |
 |---|---|---|
-| `"none"` *(default)* | Disables authentication and role checks; all requests are allowed. | — |
-| `"basic"` | HTTP Basic authentication against salted SHA-256 hashes in `[[users]]`. Requests without a Basic `Authorization` header fall back to `anonymous`. | Every entry in `[[users]]` must define `password`. |
-| `"client-certificate"` | Extracts username and/or group from the TLS client certificate's subject X.500 name. Clients without a certificate fall back to `anonymous`. | `[tls]` with `client-ca-file` must be configured. |
-| `"forwarded-client-certificate"` | Extracts username and/or group from an RFC 4514 subject DN forwarded by a reverse proxy in an HTTP header. Requests without the header fall back to `anonymous`. | `bind.trusted-proxies` must be non-empty. |
+| `"basic"` | HTTP Basic authentication against salted SHA-256 hashes in `[[users]]`. A request without a Basic `Authorization` header has no credentials for this mechanism. | — |
+| `"client-certificate"` | Extracts username and/or group from the TLS client certificate's subject X.500 name. A client presenting no certificate has no credentials for this mechanism; a certificate that fails TLS verification is rejected during the handshake. | `[tls]` with `client-ca-file` must be configured. |
+| `"forwarded-client-certificate"` | Extracts username and/or group from an RFC 4514 subject DN forwarded by a reverse proxy in an HTTP header. A request without the header has no credentials for this mechanism. | `bind.trusted-proxies` must be non-empty. |
+
+For each request the mechanisms are tried in order. The first one whose
+credentials are present decides: valid credentials assign the user, while
+credentials that are present but invalid — a wrong password, an unknown user,
+a certificate naming an unknown user or group, a forwarded header from an
+untrusted address — reject the request with `401` without trying the mechanisms
+that follow. When no mechanism finds credentials, the request continues as the
+`anonymous` user. If both a valid TLS client certificate and an
+`Authorization` header are supplied, the mechanism listed first takes
+precedence.
 
 ### Additional fields for certificate authentication
 
-`client-certificate` accepts:
+A `client-certificate` entry accepts:
 
 - `[authentication.user-extractor]` (optional)
 - `[authentication.group-extractor]` (optional)
 
-`forwarded-client-certificate` additionally accepts:
+A `forwarded-client-certificate` entry additionally accepts:
 
 | Field | Type | Default | Description |
 |---|---|---|---|
@@ -300,19 +311,28 @@ Each extractor table has two required fields:
 If an extractor matches a user or group name that is not defined in the
 configuration, the request is rejected with `401`.
 
+Nested tables such as `[authentication.user-extractor]` belong to the
+`[[authentication]]` entry most recently declared above them:
+
 ```toml
 [bind]
 host = "0.0.0.0"
 port = 8080
 trusted-proxies = ["10.0.0.0/8"]
 
-[authentication]
-type = "forwarded-client-certificate"
-header-name = "X-Client-Cert-Subject-DN"
+[[authentication]]
+type = "basic"
+
+[[authentication]]
+type = "client-certificate"
 
 [authentication.user-extractor]
 attribute-name = "CN"
 pattern = "(.*)"
+
+[[authentication]]
+type = "forwarded-client-certificate"
+header-name = "X-Client-Cert-Subject-DN"
 
 [authentication.group-extractor]
 attribute-name = "O"
@@ -321,8 +341,8 @@ pattern = "(.*)"
 
 ## Authorization: `[[users]]`, `[anonymous]` and `[[groups]]`
 
-Role-based access control applies whenever `authentication.type` is not
-`"none"`. Requests whose resolved roles do not permit the HTTP method receive
+Role-based access control applies whenever `authentication` lists at least one
+mechanism. Requests whose resolved roles do not permit the HTTP method receive
 `403 Forbidden`.
 
 ### `[[users]]`
@@ -330,7 +350,7 @@ Role-based access control applies whenever `authentication.type` is not
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `name` | string | *(required)* | Unique, non-empty username. `"anonymous"` is reserved. |
-| `password` | string | none | Salted SHA-256 password hash (`$sha256$<base64-salt>$<base64-digest>`), generated with `rbcs password`. Required when `authentication.type = "basic"`. |
+| `password` | string | none | Salted SHA-256 password hash (`$sha256$<base64-salt>$<base64-digest>`), generated with `rbcs password`. Required when `"basic"` is the only configured authentication mechanism. |
 | `quota` | [quota](#quotas) | none | Personal call quota for this user. Overrides any `user-quota` inherited from groups. |
 
 ### `[anonymous]`
@@ -340,7 +360,7 @@ present if any group lists `"anonymous"` in `users`.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `quota` | [quota](#quotas) | none | Call quota for unauthenticated traffic. Applied per client IP when authentication is `"none"` or when a certificate matches no user/group, and as a shared anonymous bucket when falling back to the `anonymous` user under authentication. |
+| `quota` | [quota](#quotas) | none | Call quota for unauthenticated traffic. Applied per client IP when authentication is disabled or when a certificate matches no user/group, and as a shared anonymous bucket when falling back to the `anonymous` user under authentication. |
 
 ### `[[groups]]`
 
@@ -379,7 +399,7 @@ Quotas are token buckets defined inline or as a sub-table:
 | `initial-available-calls` | integer | `max-available-calls` | Initial tokens when the bucket is created (must be `<= max-available-calls`). |
 
 ```toml
-[authentication]
+[[authentication]]
 type = "basic"
 
 [[users]]

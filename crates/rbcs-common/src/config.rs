@@ -48,9 +48,10 @@ pub struct ServerConfig {
     /// TLS settings; when absent the server speaks plain HTTP.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls: Option<TlsConfig>,
-    /// Authentication mechanism used to assign users and groups to clients.
+    /// Authentication mechanisms used to assign users and groups to clients,
+    /// tried in the order they are listed.
     #[serde(default)]
-    pub authentication: AuthenticationConfig,
+    pub authentication: Vec<AuthenticationConfig>,
     /// Registered users.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub users: Vec<UserConfig>,
@@ -180,59 +181,65 @@ impl ServerConfig {
             quota.validate("anonymous user")?;
         }
 
-        match &self.authentication {
-            AuthenticationConfig::None => {}
-            AuthenticationConfig::Basic => {
-                for user in &self.users {
-                    if user.password.is_none() {
-                        return Err(ConfigError::Validation(format!(
-                            "user '{}' has no password but basic authentication is enabled",
-                            user.name
-                        )));
+        let mut basic = false;
+        for authentication in &self.authentication {
+            match authentication {
+                AuthenticationConfig::Basic => basic = true,
+                AuthenticationConfig::ClientCertificate(extractors) => {
+                    let tls = self.tls.as_ref().ok_or_else(|| {
+                        ConfigError::Validation(
+                            "client-certificate authentication requires a [tls] section"
+                                .to_string(),
+                        )
+                    })?;
+                    if tls.client_ca_file.is_none() {
+                        return Err(ConfigError::Validation(
+                            "client-certificate authentication requires 'client-ca-file' in the [tls] section"
+                                .to_string(),
+                        ));
                     }
+                    extractors
+                        .user_extractor
+                        .as_ref()
+                        .map(|e| e.validate("user-extractor"))
+                        .transpose()?;
+                    extractors
+                        .group_extractor
+                        .as_ref()
+                        .map(|e| e.validate("group-extractor"))
+                        .transpose()?;
+                }
+                AuthenticationConfig::ForwardedClientCertificate(forwarded) => {
+                    if self.bind.trusted_proxies.is_empty() {
+                        return Err(ConfigError::Validation(
+                            "forwarded-client-certificate authentication requires 'trusted-proxies' in the [bind] section"
+                                .to_string(),
+                        ));
+                    }
+                    forwarded
+                        .user_extractor
+                        .as_ref()
+                        .map(|e| e.validate("user-extractor"))
+                        .transpose()?;
+                    forwarded
+                        .group_extractor
+                        .as_ref()
+                        .map(|e| e.validate("group-extractor"))
+                        .transpose()?;
                 }
             }
-            AuthenticationConfig::ClientCertificate(extractors) => {
-                let tls = self.tls.as_ref().ok_or_else(|| {
-                    ConfigError::Validation(
-                        "client-certificate authentication requires a [tls] section".to_string(),
-                    )
-                })?;
-                if tls.client_ca_file.is_none() {
-                    return Err(ConfigError::Validation(
-                        "client-certificate authentication requires 'client-ca-file' in the [tls] section"
-                            .to_string(),
-                    ));
-                }
-                extractors
-                    .user_extractor
-                    .as_ref()
-                    .map(|e| e.validate("user-extractor"))
-                    .transpose()?;
-                extractors
-                    .group_extractor
-                    .as_ref()
-                    .map(|e| e.validate("group-extractor"))
-                    .transpose()?;
-            }
-            AuthenticationConfig::ForwardedClientCertificate(forwarded) => {
-                if self.bind.trusted_proxies.is_empty() {
-                    return Err(ConfigError::Validation(
-                        "forwarded-client-certificate authentication requires 'trusted-proxies' in the [bind] section"
-                            .to_string(),
-                    ));
-                }
-                forwarded
-                    .user_extractor
-                    .as_ref()
-                    .map(|e| e.validate("user-extractor"))
-                    .transpose()?;
-                forwarded
-                    .group_extractor
-                    .as_ref()
-                    .map(|e| e.validate("group-extractor"))
-                    .transpose()?;
-            }
+        }
+        // Only basic authentication is left, so every user is expected to be
+        // able to log in with a password. With other mechanisms a user may
+        // be identified by a certificate alone.
+        if basic
+            && self.authentication.len() == 1
+            && let Some(user) = self.users.iter().find(|user| user.password.is_none())
+        {
+            return Err(ConfigError::Validation(format!(
+                "user '{}' has no password but basic authentication is enabled",
+                user.name
+            )));
         }
 
         if let Some(tls) = &self.tls
@@ -615,13 +622,12 @@ pub struct TlsConfig {
     pub require_client_certificate: bool,
 }
 
-/// Authentication mechanism.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// One authentication mechanism. The configured mechanisms are tried in the
+/// order they are listed; the first one whose credentials are present and
+/// valid assigns the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum AuthenticationConfig {
-    /// No authentication; all requests are anonymous.
-    #[default]
-    None,
     /// HTTP basic authentication.
     Basic,
     /// TLS client certificate authentication.
@@ -1004,7 +1010,7 @@ pub fn default_server_config() -> ServerConfig {
             compression_level: -1,
         }),
         tls: None,
-        authentication: AuthenticationConfig::None,
+        authentication: Vec::new(),
         users: Vec::new(),
         anonymous: None,
         groups: Vec::new(),
@@ -1156,7 +1162,7 @@ key-file = "/etc/rbcs/server.key"
 client-ca-file = "/etc/rbcs/ca.pem"
 require-client-certificate = true
 
-[authentication]
+[[authentication]]
 type = "forwarded-client-certificate"
 header-name = "X-Client-Cert-Subject-DN"
 
@@ -1197,6 +1203,19 @@ group-quota = { calls = 1000, period = "1m" }
         assert!(config.bind.trusted_proxies.len() == 2);
         assert_eq!(config.connection.max_request_size.bytes(), 32 << 20);
         assert_eq!(config.cache.type_name(), "redis");
+        assert_eq!(
+            config.authentication,
+            vec![AuthenticationConfig::ForwardedClientCertificate(
+                ForwardedClientCertificateAuthConfig {
+                    header_name: "X-Client-Cert-Subject-DN".to_string(),
+                    user_extractor: Some(X500NameExtractorConfig {
+                        attribute_name: "CN".to_string(),
+                        pattern: "(.*)".to_string(),
+                    }),
+                    group_extractor: None,
+                }
+            )]
+        );
         assert_eq!(config.users.len(), 2);
         let writers = config.groups.iter().find(|g| g.name == "writers").unwrap();
         assert_eq!(
@@ -1459,7 +1478,7 @@ users = ["anonymous"]
 [cache]
 type = "in-memory"
 
-[authentication]
+[[authentication]]
 type = "basic"
 
 [[users]]
@@ -1471,13 +1490,76 @@ name = "a"
     }
 
     #[test]
+    fn composed_authentication_parses_and_round_trips() {
+        let config = ServerConfig::from_toml_str(
+            r#"
+[cache]
+type = "in-memory"
+
+[tls]
+cert-file = "/etc/rbcs/server.pem"
+key-file = "/etc/rbcs/server.key"
+client-ca-file = "/etc/rbcs/ca.pem"
+
+[[authentication]]
+type = "basic"
+
+[[authentication]]
+type = "client-certificate"
+
+[authentication.user-extractor]
+attribute-name = "CN"
+pattern = "(.*)"
+
+[[users]]
+name = "basic-user"
+password = "$sha256$c29tZXNhbHQ$Z7KX"
+
+[[users]]
+name = "cert-user"
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.authentication,
+            vec![
+                AuthenticationConfig::Basic,
+                AuthenticationConfig::ClientCertificate(ClientCertificateAuthConfig {
+                    user_extractor: Some(X500NameExtractorConfig {
+                        attribute_name: "CN".to_string(),
+                        pattern: "(.*)".to_string(),
+                    }),
+                    group_extractor: None,
+                }),
+            ]
+        );
+        let serialized = config.to_toml_string().unwrap();
+        let reparsed = ServerConfig::from_toml_str(&serialized).unwrap();
+        assert_eq!(config, reparsed);
+    }
+
+    #[test]
+    fn empty_authentication_disables_it() {
+        let config = ServerConfig::from_toml_str(
+            r#"
+authentication = []
+
+[cache]
+type = "in-memory"
+"#,
+        )
+        .unwrap();
+        assert!(config.authentication.is_empty());
+    }
+
+    #[test]
     fn rejects_client_certificate_auth_without_tls() {
         let error = ServerConfig::from_toml_str(
             r#"
 [cache]
 type = "in-memory"
 
-[authentication]
+[[authentication]]
 type = "client-certificate"
 "#,
         )
@@ -1495,7 +1577,7 @@ type = "client-certificate"
 [cache]
 type = "in-memory"
 
-[authentication]
+[[authentication]]
 type = "forwarded-client-certificate"
 "#,
         )
